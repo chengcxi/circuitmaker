@@ -111,11 +111,19 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
             };
             let normal = Vec2::new(-direction.y, direction.x);
             if pin.name_visible && !pin.name.is_empty() && pin.name != "~" {
-                let name_pos =
-                    to_screen(pin.end) + direction * (scale * 0.8) + normal * (scale * 0.65);
+                let name_pos = to_screen(pin.end) + normal * (scale * 0.5);
+                let alignment = if direction.x > 0.5 {
+                    egui::Align2::LEFT_CENTER
+                } else if direction.x < -0.5 {
+                    egui::Align2::RIGHT_CENTER
+                } else if direction.y > 0.0 {
+                    egui::Align2::CENTER_TOP
+                } else {
+                    egui::Align2::CENTER_BOTTOM
+                };
                 painter.text(
                     name_pos,
-                    egui::Align2::CENTER_CENTER,
+                    alignment,
                     &pin.name,
                     egui::FontId::proportional(PIN_NAME_MM * scale),
                     Color32::from_rgb(154, 220, 183),
@@ -191,12 +199,16 @@ fn draw_label<F: Fn(Point) -> Pos2>(
         color,
     );
     let text_size = galley.size();
-    let angle = -(label.rotation_deg as f32).to_radians();
+    let is_shaped = label.shape.is_some()
+        && matches!(&label.kind, &LabelKind::Global | &LabelKind::Hierarchical);
+    let angle = if is_shaped {
+        -(label.rotation_deg as f32).to_radians()
+    } else {
+        0.0
+    };
     let (sin, cos) = angle.sin_cos();
     let direction = Vec2::new(cos, sin);
     let normal = Vec2::new(-sin, cos);
-    let is_shaped = label.shape.is_some()
-        && matches!(&label.kind, &LabelKind::Global | &LabelKind::Hierarchical);
     let center = if is_shaped {
         let pointer_length = scale * 0.8;
         let padding = scale * 0.45;
