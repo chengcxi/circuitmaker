@@ -1,0 +1,388 @@
+use eframe::egui;
+use schematic_model::{Component, Project, Sheet};
+use std::{path::PathBuf, time::Duration};
+
+struct CircuitApp {
+    project: Project,
+    selected_sheet: usize,
+    selected_component: Option<String>,
+    zoom: f32,
+    pan: egui::Vec2,
+    source: Option<PathBuf>,
+    config: project_storage::ProjectConfig,
+    diagnostics: Vec<diagnostics::Diagnostic>,
+    status: String,
+    error: Option<String>,
+    show_diagnostics: bool,
+}
+impl Default for CircuitApp {
+    fn default() -> Self {
+        Self {
+            project: Project::empty("Untitled project"),
+            selected_sheet: 0,
+            selected_component: None,
+            zoom: 3.0,
+            pan: egui::Vec2::ZERO,
+            source: None,
+            config: Default::default(),
+            diagnostics: vec![],
+            status: "Open a KiCad .kicad_sch or Altium .SchDoc file to begin.".into(),
+            error: None,
+            show_diagnostics: true,
+        }
+    }
+}
+impl CircuitApp {
+    fn open(&mut self, path: PathBuf) {
+        match std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let file = path.to_string_lossy().to_string();
+                let project = if ext == "kicad_sch" {
+                    import_kicad::import_bytes(&bytes, &file).map_err(|e| e.to_string())?
+                } else {
+                    import_altium::import_bytes(&bytes, &file).map_err(|e| e.to_string())?
+                };
+                Ok(project)
+            }) {
+            Ok(project) => {
+                self.project = project;
+                self.source = Some(path.clone());
+                self.selected_sheet = 0;
+                self.selected_component = None;
+                self.pan = egui::Vec2::ZERO;
+                self.error = None;
+                self.diagnostics = self
+                    .project
+                    .sheets
+                    .iter()
+                    .flat_map(diagnostics::check_sheet)
+                    .collect();
+                self.diagnostics
+                    .extend(diagnostics::check_import(&self.project));
+                let sidecar = project_storage::sidecar_path(&path);
+                self.config = match project_storage::load(&sidecar) {
+                    Ok(c) => c,
+                    Err(_) => Default::default(),
+                };
+                self.status = format!(
+                    "Imported {} sheet(s), {} component(s), {} wire(s), {} bus segment(s).",
+                    self.project.sheets.len(),
+                    self.project
+                        .sheets
+                        .iter()
+                        .map(|s| s.components.len())
+                        .sum::<usize>(),
+                    self.project
+                        .sheets
+                        .iter()
+                        .map(|s| s.wires.len())
+                        .sum::<usize>(),
+                    self.project
+                        .sheets
+                        .iter()
+                        .map(|s| s.buses.len())
+                        .sum::<usize>()
+                );
+            }
+            Err(e) => {
+                self.error = Some(e);
+            }
+        }
+    }
+    fn active_sheet(&self) -> Option<&Sheet> {
+        self.project.sheets.get(self.selected_sheet)
+    }
+    fn save_config(&mut self) {
+        if let Some(path) = &self.source {
+            let dest = project_storage::sidecar_path(path);
+            match project_storage::save(&dest, &self.config) {
+                Ok(()) => {
+                    self.status = format!("Settings saved to {}", dest.display());
+                    self.error = None;
+                }
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                }
+            }
+        } else {
+            self.status = "Open a schematic before saving project settings.".into();
+        }
+    }
+    fn selected(&self) -> Option<&Component> {
+        let id = self.selected_component.as_ref()?;
+        self.active_sheet()?.components.iter().find(|c| &c.id == id)
+    }
+    fn open_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Schematics", &["kicad_sch", "SchDoc"])
+            .add_filter("All files", &["*"])
+            .pick_file()
+        {
+            self.open(path)
+        }
+    }
+}
+impl eframe::App for CircuitApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+        if let Some(p) = dropped {
+            self.open(p);
+        }
+        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Circuit Visualizer");
+                ui.separator();
+                if ui.button("Open schematic…").clicked() {
+                    self.open_dialog();
+                }
+                if ui.button("Save settings").clicked() {
+                    self.save_config();
+                }
+                ui.separator();
+                ui.label(if self.project.sheets.is_empty() {
+                    "No schematic loaded"
+                } else {
+                    "Read-only view"
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label("Simulation backend: not bundled in this build");
+                });
+            });
+        });
+        egui::SidePanel::left("project_tree")
+            .resizable(true)
+            .default_width(190.0)
+            .show(ctx, |ui| {
+                ui.heading("Project");
+                ui.label(&self.project.name);
+                ui.separator();
+                ui.label("Sheets");
+                for (i, s) in self.project.sheets.iter().enumerate() {
+                    if ui
+                        .selectable_label(i == self.selected_sheet, &s.name)
+                        .clicked()
+                    {
+                        self.selected_sheet = i;
+                        self.selected_component = None;
+                    }
+                }
+                ui.separator();
+                ui.heading("Virtual supplies");
+                if ui.button("＋ Add supply").clicked() {
+                    self.config.supplies.push(project_storage::VirtualSupply {
+                        id: format!("supply-{}", self.config.supplies.len() + 1),
+                        positive_net: String::new(),
+                        negative_net: "0".into(),
+                        voltage: 5.0,
+                        current_limit: None,
+                        output_resistance: 0.0,
+                        enabled: true,
+                        polarity_reversed: false,
+                        startup_delay_s: 0.0,
+                        ramp_s: 0.0,
+                    });
+                }
+                let mut remove = None;
+                for (i, supply) in self.config.supplies.iter_mut().enumerate() {
+                    ui.collapsing(format!("{} · {} V", supply.id, supply.voltage), |ui| {
+                        ui.checkbox(&mut supply.enabled, "Enabled");
+                        ui.horizontal(|ui| {
+                            ui.label("+ net");
+                            ui.text_edit_singleline(&mut supply.positive_net);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("− net");
+                            ui.text_edit_singleline(&mut supply.negative_net);
+                        });
+                        ui.add(
+                            egui::DragValue::new(&mut supply.voltage)
+                                .speed(0.1)
+                                .prefix("V "),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut supply.output_resistance)
+                                .speed(0.01)
+                                .prefix("Ω "),
+                        );
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    self.config.supplies.remove(i);
+                }
+                ui.separator();
+                ui.heading("Analysis");
+                ui.label("DC operating point");
+                ui.label("DC sweep · Transient · AC");
+                ui.add_enabled(false, egui::Button::new("Run simulation"));
+                ui.small("Simulation worker requires bundled ngspice.");
+            });
+        egui::SidePanel::right("inspector")
+            .resizable(true)
+            .default_width(225.0)
+            .show(ctx, |ui| {
+                ui.heading("Inspector");
+                if let Some(c) = self.selected() {
+                    ui.label(egui::RichText::new(&c.reference).strong().size(20.0));
+                    ui.label(&c.value);
+                    ui.separator();
+                    kv(
+                        ui,
+                        "Library",
+                        c.library_id.as_deref().unwrap_or("Unresolved"),
+                    );
+                    kv(ui, "ID", &c.id);
+                    kv(
+                        ui,
+                        "Position",
+                        &format!("{:.3}, {:.3}", c.position.x, c.position.y),
+                    );
+                    kv(ui, "Rotation", &format!("{}°", c.rotation_deg));
+                    ui.separator();
+                    ui.label("Properties");
+                    for (k, v) in &c.properties {
+                        kv(ui, k, v);
+                    }
+                    ui.separator();
+                    ui.label("SPICE model mapping is stored in the project sidecar.");
+                } else {
+                    ui.label("Select a component on the schematic to inspect it.");
+                }
+            });
+        egui::TopBottomPanel
+            ::bottom("status")
+            .resizable(true)
+            .default_height(if self.show_diagnostics { 170.0 } else { 32.0 })
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(&self.status);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if
+                            ui
+                                .button(
+                                    if self.show_diagnostics {
+                                        "Hide diagnostics"
+                                    } else {
+                                        "Show diagnostics"
+                                    }
+                                )
+                                .clicked()
+                        {
+                            self.show_diagnostics = !self.show_diagnostics;
+                        }
+                    });
+                });
+                if self.show_diagnostics {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.heading("Diagnostics");
+                        ui.label(format!("{} finding(s)", self.diagnostics.len()));
+                    });
+                    egui::ScrollArea
+                        ::vertical()
+                        .max_height(115.0)
+                        .show(ui, |ui| {
+                            if self.diagnostics.is_empty() {
+                                ui.label(
+                                    "No enabled diagnostics found. This is not a claim that the circuit is correct."
+                                );
+                            }
+                            for d in &self.diagnostics {
+                                let icon = match d.severity {
+                                    diagnostics::Severity::Error => "⛔",
+                                    diagnostics::Severity::Warning => "⚠",
+                                    diagnostics::Severity::Info => "ℹ",
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(icon);
+                                    ui.label(egui::RichText::new(&d.title).strong());
+                                    ui.label(&d.description);
+                                });
+                            }
+                        });
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                if let Some(err) = &self.error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                }
+                let rect = ui.available_rect_before_wrap();
+                let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                if let Some(sheet) = self.active_sheet().cloned() {
+                    schematic_renderer::draw(ui.painter(), rect, &sheet, self.zoom, self.pan);
+                    if response.dragged() {
+                        self.pan += response.drag_delta();
+                    }
+                    if response.hovered() {
+                        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+                        if scroll != 0.0 {
+                            self.zoom = (self.zoom * (1.0 + scroll * 0.001)).clamp(0.4, 40.0);
+                        }
+                        if response.clicked() {
+                            if let Some(pos) = response.interact_pointer_pos() {
+                                self.selected_component =
+                                    hit_component(&sheet, pos, rect, self.zoom, self.pan);
+                            }
+                        }
+                    }
+                    let zoom = self.zoom;
+                    ui.painter().text(
+                        rect.right_bottom() - egui::vec2(12.0, 12.0),
+                        egui::Align2::RIGHT_BOTTOM,
+                        format!(
+                            "Zoom {:.0}% · drag to pan · wheel to zoom",
+                            zoom / 3.0 * 100.0
+                        ),
+                        egui::FontId::proportional(11.0),
+                        egui::Color32::GRAY,
+                    );
+                } else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Open or drop a KiCad schematic or Altium ASCII schematic here.");
+                    });
+                }
+            });
+        ctx.request_repaint_after(Duration::from_millis(40));
+    }
+}
+fn kv(ui: &mut egui::Ui, k: &str, v: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(k).weak());
+        ui.label(v);
+    });
+}
+fn hit_component(
+    sheet: &Sheet,
+    pos: egui::Pos2,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+) -> Option<String> {
+    sheet.components.iter().find_map(|c| {
+        schematic_renderer::component_hit_test(rect, sheet, c, zoom, pan, pos).then(|| c.id.clone())
+    })
+}
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Circuit Visualizer")
+            .with_inner_size([1360.0, 850.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Circuit Visualizer",
+        options,
+        Box::new(|_cc| Ok(Box::new(CircuitApp::default()))),
+    )
+}
