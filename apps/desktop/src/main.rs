@@ -542,6 +542,19 @@ impl eframe::App for CircuitApp {
                             egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 196, 102)),
                         );
                     }
+                    if let Some(component) = sheet.components.iter().find(|component| {
+                        self.selected_component.as_deref() == Some(component.id.as_str())
+                    }) {
+                        let bounds = schematic_renderer::component_screen_bounds(
+                            rect, &sheet, component, self.zoom, self.pan,
+                        );
+                        ui.painter().rect_stroke(
+                            bounds.expand(4.0),
+                            2.0,
+                            egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 196, 102)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     if response.dragged() {
                         self.pan += response.drag_delta();
                     }
@@ -643,12 +656,20 @@ fn hit_label(
     zoom: f32,
     pan: egui::Vec2,
 ) -> Option<String> {
+    let scale = zoom.clamp(0.4, 40.0);
     sheet.labels.iter().find_map(|label| {
         let anchor = schematic_renderer::screen_position(rect, sheet, zoom, pan, label.position);
-        let width = (label.name.chars().count() as f32 * 8.0 + 12.0).max(18.0);
-        let text_bounds =
-            egui::Rect::from_min_size(anchor + egui::vec2(2.0, -28.0), egui::vec2(width, 34.0));
-        (anchor.distance(pos) <= 10.0 || text_bounds.contains(pos)).then(|| label.id.clone())
+        let angle = -(label.rotation_deg as f32).to_radians();
+        let direction = egui::Vec2::new(angle.cos(), angle.sin());
+        let normal = egui::Vec2::new(-direction.y, direction.x);
+        let relative = pos - anchor;
+        let along = relative.dot(direction);
+        let across = relative.dot(normal).abs();
+        let font_size = 1.27 * scale;
+        let length = label.name.chars().count() as f32 * font_size * 0.65 + (3.0 * scale).max(7.0);
+        let half_width = (font_size * 1.5 + scale).max(7.0);
+        (along >= -(2.0 * scale).max(7.0) && along <= length && across <= half_width)
+            .then(|| label.id.clone())
     })
 }
 fn main() -> eframe::Result<()> {

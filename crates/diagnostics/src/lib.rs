@@ -79,7 +79,11 @@ pub fn check_sheet(sheet: &Sheet) -> Vec<Diagnostic> {
                 }
             }
         }
-        if c.pins.is_empty() {
+        let is_non_electrical_mechanical_symbol = c
+            .library_id
+            .as_deref()
+            .is_some_and(|library_id| library_id.starts_with("Mechanical:"));
+        if c.pins.is_empty() && !is_non_electrical_mechanical_symbol {
             out.push(
                 diag(
                     "PREFLIGHT_UNRESOLVED_PINS",
@@ -175,5 +179,42 @@ mod tests {
         assert!(check_sheet(&s)
             .iter()
             .any(|d| d.code == "ERC_DUPLICATE_REFERENCE"));
+    }
+    #[test]
+    fn mechanical_mounting_holes_do_not_require_electrical_pins() {
+        let provenance = Provenance::new(SourceFormat::Native, "", "h1", &[]);
+        let component = Component {
+            id: "h1".into(),
+            reference: "H1".into(),
+            value: "MountingHole".into(),
+            library_id: Some("Mechanical:MountingHole".into()),
+            position: Point::default(),
+            rotation_deg: 0.0,
+            unit: Some(1),
+            convert: Some(1),
+            properties: Default::default(),
+            property_positions: Default::default(),
+            hidden_properties: vec![],
+            graphics: vec![],
+            pins: vec![],
+            provenance: provenance.clone(),
+        };
+        let sheet = Sheet {
+            id: "s".into(),
+            name: "s".into(),
+            file: "".into(),
+            parent: None,
+            components: vec![component],
+            wires: vec![],
+            buses: vec![],
+            junctions: vec![],
+            labels: vec![],
+            no_connects: vec![],
+            texts: vec![],
+            provenance,
+        };
+        assert!(!check_sheet(&sheet)
+            .iter()
+            .any(|diagnostic| diagnostic.code == "PREFLIGHT_UNRESOLVED_PINS"));
     }
 }
