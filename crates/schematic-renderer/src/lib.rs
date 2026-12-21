@@ -26,7 +26,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
     for w in &sheet.wires {
         painter.line_segment(
             [to_screen(w.start), to_screen(w.end)],
-            Stroke::new(2.0, Color32::from_rgb(97, 194, 170)),
+            Stroke::new(2.0_f32, Color32::from_rgb(97, 194, 170)),
         );
     }
     for j in &sheet.junctions {
@@ -36,11 +36,11 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
         let p = to_screen(nc.position);
         painter.line_segment(
             [p + Vec2::new(-5.0, -5.0), p + Vec2::new(5.0, 5.0)],
-            Stroke::new(1.8, Color32::LIGHT_RED),
+            Stroke::new(1.8_f32, Color32::LIGHT_RED),
         );
         painter.line_segment(
             [p + Vec2::new(-5.0, 5.0), p + Vec2::new(5.0, -5.0)],
-            Stroke::new(1.8, Color32::LIGHT_RED),
+            Stroke::new(1.8_f32, Color32::LIGHT_RED),
         );
     }
     for l in &sheet.labels {
@@ -62,7 +62,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
         painter.rect_stroke(
             r,
             3.0,
-            Stroke::new(1.4, Color32::from_rgb(108, 157, 201)),
+            Stroke::new(1.4_f32, Color32::from_rgb(108, 157, 201)),
             egui::StrokeKind::Inside,
         );
         painter.text(

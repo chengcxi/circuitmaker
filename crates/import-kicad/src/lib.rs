@@ -127,7 +127,7 @@ fn value(n: &Node) -> Option<&str> {
 }
 fn number(n: &Node, i: usize) -> Option<f64> {
     let value = if let Node::List(v) = n {
-        v.get(i).and_then(atom)?.parse().ok()?
+        v.get(i).and_then(atom)?.parse::<f64>().ok()?
     } else {
         return None;
     };
