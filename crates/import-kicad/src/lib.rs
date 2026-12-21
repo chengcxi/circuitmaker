@@ -298,7 +298,7 @@ fn arc_points(start: Point, mid: Point, end: Point) -> Vec<Point> {
     let mid_ccw = (am - a1).rem_euclid(tau);
     let sweep = if mid_ccw <= ccw { ccw } else { ccw - tau };
     let radius = (x1 - cx).hypot(y1 - cy);
-    let steps = ((sweep.abs() / std::f64::consts::FRAC_PI_12).ceil() as usize).clamp(2, 48);
+    let steps = ((sweep.abs() / (std::f64::consts::PI / 12.0)).ceil() as usize).clamp(2, 48);
     (0..=steps)
         .map(|i| {
             let a = a1 + sweep * i as f64 / steps as f64;
