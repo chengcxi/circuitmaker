@@ -1,0 +1,9 @@
+[package]
+name = "schematic-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+schematic-model = { path = "../schematic-model" }
+egui = "0.31"

@@ -1,0 +1,4 @@
+|HEADER=Protel for Windows - Schematic Capture|
+|RECORD=1|LibReference=Resistor|Designator=R1|Comment=10k|Location.X=900|Location.Y=600|Rotation=90|UniqueID=altium-component-1|
+|RECORD=1|LibReference=Capacitor|Designator=C1|Comment=100n|Location.X=1100|Location.Y=600|Rotation=0|UniqueID=altium-component-2|
+|RECORD=99|UniqueID=unsupported-record|
