@@ -1,5 +1,5 @@
 use eframe::egui;
-use schematic_model::{Component, Project, Sheet};
+use schematic_model::{Component, LabelKind, Point, Project, Sheet};
 use std::{path::PathBuf, time::Duration};
 
 struct CircuitApp {
@@ -14,6 +14,11 @@ struct CircuitApp {
     status: String,
     error: Option<String>,
     show_diagnostics: bool,
+    show_project_panel: bool,
+    show_inspector_panel: bool,
+    show_symbol_search: bool,
+    symbol_search: String,
+    focus_position: Option<Point>,
 }
 impl Default for CircuitApp {
     fn default() -> Self {
@@ -29,6 +34,11 @@ impl Default for CircuitApp {
             status: "Open a KiCad .kicad_sch or Altium .SchDoc file to begin.".into(),
             error: None,
             show_diagnostics: true,
+            show_project_panel: true,
+            show_inspector_panel: true,
+            show_symbol_search: false,
+            symbol_search: String::new(),
+            focus_position: None,
         }
     }
 }
@@ -55,6 +65,7 @@ impl CircuitApp {
                 self.source = Some(path.clone());
                 self.selected_sheet = 0;
                 self.selected_component = None;
+                self.focus_position = None;
                 self.pan = egui::Vec2::ZERO;
                 self.error = None;
                 self.diagnostics = self
@@ -145,6 +156,19 @@ impl eframe::App for CircuitApp {
                     self.save_config();
                 }
                 ui.separator();
+                if ui
+                    .selectable_label(self.show_project_panel, "Project panel")
+                    .clicked()
+                {
+                    self.show_project_panel = !self.show_project_panel;
+                }
+                if ui
+                    .selectable_label(self.show_inspector_panel, "Inspector panel")
+                    .clicked()
+                {
+                    self.show_inspector_panel = !self.show_inspector_panel;
+                }
+                ui.separator();
                 ui.label(if self.project.sheets.is_empty() {
                     "No schematic loaded"
                 } else {
@@ -155,108 +179,216 @@ impl eframe::App for CircuitApp {
                 });
             });
         });
-        egui::SidePanel::left("project_tree")
-            .resizable(true)
-            .default_width(190.0)
-            .show(ctx, |ui| {
-                ui.heading("Project");
-                ui.label(&self.project.name);
-                ui.separator();
-                ui.label("Sheets");
-                for (i, s) in self.project.sheets.iter().enumerate() {
-                    if ui
-                        .selectable_label(i == self.selected_sheet, &s.name)
-                        .clicked()
-                    {
-                        self.selected_sheet = i;
-                        self.selected_component = None;
+        let label_bookmarks: Vec<(String, Point)> = self
+            .active_sheet()
+            .map(|sheet| {
+                sheet
+                    .labels
+                    .iter()
+                    .filter(|label| matches!(&label.kind, &LabelKind::Global))
+                    .map(|label| (label.name.clone(), label.position))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.show_project_panel {
+            egui::SidePanel::left("project_tree")
+                .resizable(true)
+                .default_width(190.0)
+                .show(ctx, |ui| {
+                    ui.heading("Project");
+                    ui.label(&self.project.name);
+                    ui.separator();
+                    ui.label("Sheets");
+                    for (i, s) in self.project.sheets.iter().enumerate() {
+                        if ui
+                            .selectable_label(i == self.selected_sheet, &s.name)
+                            .clicked()
+                        {
+                            self.selected_sheet = i;
+                            self.selected_component = None;
+                            self.focus_position = None;
+                        }
+                    }
+                    ui.separator();
+                    ui.heading("Label bookmarks");
+                    if label_bookmarks.is_empty() {
+                        ui.small("No global labels on this sheet.");
+                    }
+                    for (name, position) in &label_bookmarks {
+                        if ui.small_button(format!("↗ {name}")).clicked() {
+                            self.focus_position = Some(*position);
+                        }
+                    }
+                    ui.separator();
+                    ui.heading("Virtual supplies");
+                    if ui.button("＋ Add supply").clicked() {
+                        self.config.supplies.push(project_storage::VirtualSupply {
+                            id: format!("supply-{}", self.config.supplies.len() + 1),
+                            positive_net: String::new(),
+                            negative_net: "0".into(),
+                            voltage: 5.0,
+                            current_limit: None,
+                            output_resistance: 0.0,
+                            enabled: true,
+                            polarity_reversed: false,
+                            startup_delay_s: 0.0,
+                            ramp_s: 0.0,
+                        });
+                    }
+                    let mut remove = None;
+                    for (i, supply) in self.config.supplies.iter_mut().enumerate() {
+                        ui.collapsing(format!("{} · {} V", supply.id, supply.voltage), |ui| {
+                            ui.checkbox(&mut supply.enabled, "Enabled");
+                            ui.horizontal(|ui| {
+                                ui.label("+ net");
+                                ui.text_edit_singleline(&mut supply.positive_net);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("− net");
+                                ui.text_edit_singleline(&mut supply.negative_net);
+                            });
+                            ui.add(
+                                egui::DragValue::new(&mut supply.voltage)
+                                    .speed(0.1)
+                                    .prefix("V "),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut supply.output_resistance)
+                                    .speed(0.01)
+                                    .prefix("Ω "),
+                            );
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        self.config.supplies.remove(i);
+                    }
+                    ui.separator();
+                    ui.heading("Analysis");
+                    ui.label("DC operating point");
+                    ui.label("DC sweep · Transient · AC");
+                    ui.add_enabled(false, egui::Button::new("Run simulation"));
+                    ui.small("Simulation worker requires bundled ngspice.");
+                });
+        }
+        let query = self.symbol_search.trim().to_lowercase();
+        let mut symbol_results: Vec<(usize, String, String, String, String, String, Point)> =
+            Vec::new();
+        if !query.is_empty() {
+            for (sheet_index, sheet) in self.project.sheets.iter().enumerate() {
+                for component in &sheet.components {
+                    let library = component.library_id.as_deref().unwrap_or("");
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        component.reference, component.value, library, sheet.name
+                    )
+                    .to_lowercase();
+                    if haystack.contains(&query) {
+                        symbol_results.push((
+                            sheet_index,
+                            sheet.name.clone(),
+                            component.id.clone(),
+                            component.reference.clone(),
+                            component.value.clone(),
+                            library.to_owned(),
+                            component.position,
+                        ));
                     }
                 }
-                ui.separator();
-                ui.heading("Virtual supplies");
-                if ui.button("＋ Add supply").clicked() {
-                    self.config.supplies.push(project_storage::VirtualSupply {
-                        id: format!("supply-{}", self.config.supplies.len() + 1),
-                        positive_net: String::new(),
-                        negative_net: "0".into(),
-                        voltage: 5.0,
-                        current_limit: None,
-                        output_resistance: 0.0,
-                        enabled: true,
-                        polarity_reversed: false,
-                        startup_delay_s: 0.0,
-                        ramp_s: 0.0,
-                    });
-                }
-                let mut remove = None;
-                for (i, supply) in self.config.supplies.iter_mut().enumerate() {
-                    ui.collapsing(format!("{} · {} V", supply.id, supply.voltage), |ui| {
-                        ui.checkbox(&mut supply.enabled, "Enabled");
-                        ui.horizontal(|ui| {
-                            ui.label("+ net");
-                            ui.text_edit_singleline(&mut supply.positive_net);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("− net");
-                            ui.text_edit_singleline(&mut supply.negative_net);
-                        });
-                        ui.add(
-                            egui::DragValue::new(&mut supply.voltage)
-                                .speed(0.1)
-                                .prefix("V "),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut supply.output_resistance)
-                                .speed(0.01)
-                                .prefix("Ω "),
-                        );
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(i);
+            }
+        }
+        if self.show_inspector_panel {
+            egui::SidePanel::right("inspector")
+                .resizable(true)
+                .default_width(245.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(!self.show_symbol_search, "Inspector")
+                            .clicked()
+                        {
+                            self.show_symbol_search = false;
+                        }
+                        if ui
+                            .selectable_label(self.show_symbol_search, "Symbol search")
+                            .clicked()
+                        {
+                            self.show_symbol_search = true;
                         }
                     });
-                }
-                if let Some(i) = remove {
-                    self.config.supplies.remove(i);
-                }
-                ui.separator();
-                ui.heading("Analysis");
-                ui.label("DC operating point");
-                ui.label("DC sweep · Transient · AC");
-                ui.add_enabled(false, egui::Button::new("Run simulation"));
-                ui.small("Simulation worker requires bundled ngspice.");
-            });
-        egui::SidePanel::right("inspector")
-            .resizable(true)
-            .default_width(225.0)
-            .show(ctx, |ui| {
-                ui.heading("Inspector");
-                if let Some(c) = self.selected() {
-                    ui.label(egui::RichText::new(&c.reference).strong().size(20.0));
-                    ui.label(&c.value);
                     ui.separator();
-                    kv(
-                        ui,
-                        "Library",
-                        c.library_id.as_deref().unwrap_or("Unresolved"),
-                    );
-                    kv(ui, "ID", &c.id);
-                    kv(
-                        ui,
-                        "Position",
-                        &format!("{:.3}, {:.3}", c.position.x, c.position.y),
-                    );
-                    kv(ui, "Rotation", &format!("{}°", c.rotation_deg));
-                    ui.separator();
-                    ui.label("Properties");
-                    for (k, v) in &c.properties {
-                        kv(ui, k, v);
+                    if self.show_symbol_search {
+                        ui.label("Search symbols in this project (read-only).");
+                        ui.text_edit_singleline(&mut self.symbol_search);
+                        ui.separator();
+                        if self.symbol_search.trim().is_empty() {
+                            ui.label("Search by reference, value, or library ID.");
+                        } else if symbol_results.is_empty() {
+                            ui.label("No matching symbols.");
+                        }
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for (
+                                sheet_index,
+                                sheet_name,
+                                id,
+                                reference,
+                                value,
+                                library,
+                                position,
+                            ) in &symbol_results
+                            {
+                                let title = format!("{reference} · {value}");
+                                let subtitle = if library.is_empty() {
+                                    sheet_name.clone()
+                                } else {
+                                    format!("{sheet_name} · {library}")
+                                };
+                                if ui
+                                    .selectable_label(
+                                        self.selected_component.as_ref() == Some(id),
+                                        format!("{title}\n{subtitle}"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.selected_sheet = *sheet_index;
+                                    self.selected_component = Some(id.clone());
+                                    self.focus_position = Some(*position);
+                                }
+                            }
+                        });
+                    } else {
+                        ui.heading("Inspector");
+                        if let Some(c) = self.selected() {
+                            ui.label(egui::RichText::new(&c.reference).strong().size(20.0));
+                            ui.label(&c.value);
+                            ui.separator();
+                            kv(
+                                ui,
+                                "Library",
+                                c.library_id.as_deref().unwrap_or("Unresolved"),
+                            );
+                            kv(ui, "ID", &c.id);
+                            kv(
+                                ui,
+                                "Position",
+                                &format!("{:.3}, {:.3}", c.position.x, c.position.y),
+                            );
+                            kv(ui, "Rotation", &format!("{}°", c.rotation_deg));
+                            ui.separator();
+                            ui.label("Properties");
+                            for (k, v) in &c.properties {
+                                kv(ui, k, v);
+                            }
+                            ui.separator();
+                            ui.label("SPICE model mapping is stored in the project sidecar.");
+                        } else {
+                            ui.label("Select a component on the schematic to inspect it.");
+                        }
                     }
-                    ui.separator();
-                    ui.label("SPICE model mapping is stored in the project sidecar.");
-                } else {
-                    ui.label("Select a component on the schematic to inspect it.");
-                }
-            });
+                });
+        }
         egui::TopBottomPanel
             ::bottom("status")
             .resizable(true)
@@ -319,6 +451,12 @@ impl eframe::App for CircuitApp {
                 let rect = ui.available_rect_before_wrap();
                 let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
                 if let Some(sheet) = self.active_sheet().cloned() {
+                    if let Some(position) = self.focus_position.take() {
+                        let screen = schematic_renderer::screen_position(
+                            rect, &sheet, self.zoom, self.pan, position,
+                        );
+                        self.pan += rect.center() - screen;
+                    }
                     schematic_renderer::draw(ui.painter(), rect, &sheet, self.zoom, self.pan);
                     if response.dragged() {
                         self.pan += response.drag_delta();

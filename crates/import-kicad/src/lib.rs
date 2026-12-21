@@ -766,6 +766,14 @@ mod tests {
         assert_eq!(sheet.buses.len(), 27);
         assert_eq!(sheet.junctions.len(), 205);
         assert_eq!(sheet.labels.len(), 152);
+        for name in ["SW", "BAT_IN", "BAT_FUSE", "ANODE"] {
+            assert!(
+                sheet.labels.iter().any(|label| {
+                    label.name == name && matches!(&label.kind, &LabelKind::Global)
+                }),
+                "global label {name} should be imported"
+            );
+        }
         assert_eq!(sheet.no_connects.len(), 38);
         assert_eq!(sheet.texts.len(), 10);
         assert!(sheet
