@@ -539,7 +539,7 @@ impl eframe::App for CircuitApp {
                         ui.painter().circle_stroke(
                             position,
                             8.0,
-                            egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 196, 102)),
+                            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(255, 196, 102)),
                         );
                     }
                     if let Some(component) = sheet.components.iter().find(|component| {
@@ -551,7 +551,7 @@ impl eframe::App for CircuitApp {
                         ui.painter().rect_stroke(
                             bounds.expand(4.0),
                             2.0,
-                            egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 196, 102)),
+                            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(255, 196, 102)),
                             egui::StrokeKind::Inside,
                         );
                     }
