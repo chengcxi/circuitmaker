@@ -1,5 +1,5 @@
 use eframe::egui;
-use schematic_model::{Component, Point, Project, Sheet};
+use schematic_model::{Component, LabelKind, Point, Project, Sheet};
 use std::{path::PathBuf, time::Duration};
 
 struct CircuitApp {
@@ -659,7 +659,13 @@ fn hit_label(
     let scale = zoom.clamp(0.4, 40.0);
     sheet.labels.iter().find_map(|label| {
         let anchor = schematic_renderer::screen_position(rect, sheet, zoom, pan, label.position);
-        let angle = -(label.rotation_deg as f32).to_radians();
+        let is_shaped = label.shape.is_some()
+            && matches!(&label.kind, &LabelKind::Global | &LabelKind::Hierarchical);
+        let angle = if is_shaped {
+            -(label.rotation_deg as f32).to_radians()
+        } else {
+            0.0
+        };
         let direction = egui::Vec2::new(angle.cos(), angle.sin());
         let normal = egui::Vec2::new(-direction.y, direction.x);
         let relative = pos - anchor;
