@@ -527,7 +527,7 @@ impl eframe::App for CircuitApp {
                     if let Some(label) = sheet
                         .labels
                         .iter()
-                        .find(|label| self.selected_label.as_deref() == Some(&label.id))
+                        .find(|label| self.selected_label.as_deref() == Some(label.id.as_str()))
                     {
                         let position = schematic_renderer::screen_position(
                             rect,
@@ -577,7 +577,7 @@ impl eframe::App for CircuitApp {
                         let target = sheet
                             .labels
                             .iter()
-                            .find(|label| self.selected_label.as_deref() == Some(&label.id))
+                            .find(|label| self.selected_label.as_deref() == Some(label.id.as_str()))
                             .map(|label| (label.id.clone(), label.name.clone()));
                         if let Some((label_id, label_name)) = target {
                             let is_bookmarked =
