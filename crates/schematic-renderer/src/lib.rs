@@ -2,11 +2,13 @@
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use schematic_model::*;
 pub const BACKGROUND: Color32 = Color32::from_rgb(18, 22, 29);
-// Painter font sizes are screen-space points and intentionally do not multiply by schematic zoom.
-const LABEL_TEXT_SIZE: f32 = 10.0;
-const COMPONENT_REFERENCE_SIZE: f32 = 10.0;
-const COMPONENT_VALUE_SIZE: f32 = 9.0;
-const GRAPHIC_TEXT_SIZE: f32 = 10.0;
+// Text dimensions are schematic millimetres and scale with the drawing zoom.
+const LABEL_TEXT_MM: f32 = 1.27;
+const COMPONENT_REFERENCE_MM: f32 = 1.27;
+const COMPONENT_VALUE_MM: f32 = 1.0;
+const GRAPHIC_TEXT_MM: f32 = 1.27;
+const PIN_NAME_MM: f32 = 1.0;
+const PIN_NUMBER_MM: f32 = 0.9;
 pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: Vec2) {
     painter.rect_filled(rect, 0.0, BACKGROUND);
     let scale = zoom.clamp(0.4, 40.0);
@@ -52,17 +54,6 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
         painter.line_segment(
             [p + Vec2::new(-5.0, 5.0), p + Vec2::new(5.0, -5.0)],
             Stroke::new(1.8_f32, Color32::LIGHT_RED),
-        );
-    }
-    for l in &sheet.labels {
-        let p = to_screen(l.position);
-        painter.circle_filled(p, 2.5, Color32::from_rgb(255, 196, 102));
-        painter.text(
-            p + Vec2::new(6.0, -8.0),
-            egui::Align2::LEFT_BOTTOM,
-            &l.name,
-            egui::FontId::proportional(LABEL_TEXT_SIZE),
-            Color32::from_rgb(255, 208, 135),
         );
     }
     for c in &sheet.components {
@@ -120,22 +111,24 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
             };
             let normal = Vec2::new(-direction.y, direction.x);
             if pin.name_visible && !pin.name.is_empty() && pin.name != "~" {
-                let name_pos = to_screen(pin.end) + direction * 5.0 + normal * 4.5;
+                let name_pos =
+                    to_screen(pin.end) + direction * (scale * 0.8) + normal * (scale * 0.65);
                 painter.text(
                     name_pos,
                     egui::Align2::CENTER_CENTER,
                     &pin.name,
-                    egui::FontId::proportional(9.0),
+                    egui::FontId::proportional(PIN_NAME_MM * scale),
                     Color32::from_rgb(154, 220, 183),
                 );
             }
             if pin.number_visible && !pin.number.is_empty() && pin.number != "~" {
-                let number_pos = to_screen(pin.position) + direction * 5.0 + normal * 4.5;
+                let number_pos =
+                    to_screen(pin.position) + direction * (scale * 0.8) + normal * (scale * 0.65);
                 painter.text(
                     number_pos,
                     egui::Align2::CENTER_CENTER,
                     &pin.number,
-                    egui::FontId::proportional(8.0),
+                    egui::FontId::proportional(PIN_NUMBER_MM * scale),
                     Color32::from_rgb(171, 191, 208),
                 );
             }
@@ -155,7 +148,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
                 to_screen(reference_pos),
                 egui::Align2::CENTER_CENTER,
                 &c.reference,
-                egui::FontId::proportional(COMPONENT_REFERENCE_SIZE),
+                egui::FontId::proportional(COMPONENT_REFERENCE_MM * scale),
                 Color32::WHITE,
             );
         }
@@ -164,21 +157,77 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
                 to_screen(value_pos),
                 egui::Align2::CENTER_CENTER,
                 &c.value,
-                egui::FontId::proportional(COMPONENT_VALUE_SIZE),
+                egui::FontId::proportional(COMPONENT_VALUE_MM * scale),
                 Color32::from_rgb(175, 191, 208),
             );
         }
+    }
+    // Keep net labels above wires and symbol outlines so their text and flags stay visible.
+    for label in &sheet.labels {
+        draw_label(painter, &to_screen, label, scale);
     }
     for t in &sheet.texts {
         painter.text(
             to_screen(t.position),
             egui::Align2::LEFT_TOP,
             &t.text,
-            egui::FontId::proportional(GRAPHIC_TEXT_SIZE),
+            egui::FontId::proportional(GRAPHIC_TEXT_MM * scale),
             Color32::from_rgb(205, 213, 224),
         );
     }
 }
+fn draw_label<F: Fn(Point) -> Pos2>(
+    painter: &egui::Painter,
+    to_screen: &F,
+    label: &Label,
+    scale: f32,
+) {
+    let anchor = to_screen(label.position);
+    let color = Color32::from_rgb(255, 208, 135);
+    let outline = Color32::from_rgb(244, 205, 101);
+    let galley = painter.layout_no_wrap(
+        label.name.clone(),
+        egui::FontId::proportional(LABEL_TEXT_MM * scale),
+        color,
+    );
+    let text_size = galley.size();
+    let angle = -(label.rotation_deg as f32).to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let direction = Vec2::new(cos, sin);
+    let normal = Vec2::new(-sin, cos);
+    let is_shaped = label.shape.is_some()
+        && matches!(&label.kind, &LabelKind::Global | &LabelKind::Hierarchical);
+    let center = if is_shaped {
+        let pointer_length = scale * 0.8;
+        let padding = scale * 0.45;
+        let length = pointer_length + text_size.x + padding * 2.0;
+        let half_width = text_size.y * 0.5 + padding;
+        let points = vec![
+            anchor,
+            anchor + direction * pointer_length + normal * half_width,
+            anchor + direction * length + normal * half_width,
+            anchor + direction * length - normal * half_width,
+            anchor + direction * pointer_length - normal * half_width,
+        ];
+        painter.add(egui::Shape::closed_line(
+            points,
+            Stroke::new((scale * 0.14).max(0.6), outline),
+        ));
+        anchor + direction * (pointer_length + text_size.x * 0.5 + padding)
+    } else {
+        painter.circle_filled(anchor, (scale * 0.2).max(0.6), outline);
+        anchor + direction * (text_size.x * 0.5 + scale * 0.5)
+    };
+    let half_text = text_size * 0.5;
+    let rotated_half = Vec2::new(
+        cos * half_text.x - sin * half_text.y,
+        sin * half_text.x + cos * half_text.y,
+    );
+    let text_shape =
+        egui::epaint::TextShape::new(center - rotated_half, galley, color).with_angle(angle);
+    painter.add(text_shape.into());
+}
+
 fn component_world_point(component: &Component, local: Point) -> Point {
     let angle = component.rotation_deg.to_radians();
     let (sin, cos) = angle.sin_cos();
@@ -212,14 +261,13 @@ pub fn screen_position(rect: Rect, sheet: &Sheet, zoom: f32, pan: Vec2, p: Point
     )
 }
 
-pub fn component_hit_test(
+pub fn component_screen_bounds(
     rect: Rect,
     sheet: &Sheet,
     component: &Component,
     zoom: f32,
     pan: Vec2,
-    pos: Pos2,
-) -> bool {
+) -> Rect {
     let scale = zoom.clamp(0.4, 40.0);
     let origin = world_origin(rect, sheet, scale, pan);
     let to_screen = |point: Point| {
@@ -229,7 +277,7 @@ pub fn component_hit_test(
         )
     };
     if component.graphics.is_empty() {
-        return to_screen(component.position).distance(pos) < 20.0;
+        return Rect::from_center_size(to_screen(component.position), Vec2::new(30.0, 22.0));
     }
     let mut bounds: Option<Rect> = None;
     let mut include = |point: Pos2| {
@@ -257,13 +305,27 @@ pub fn component_hit_test(
             }
             SymbolGraphic::Circle { center, radius } => {
                 let p = to_screen(component_world_point(component, *center));
-                let r = (*radius as f32 * zoom.clamp(0.4, 40.0)).abs();
+                let r = (*radius as f32 * scale).abs();
                 include(p - Vec2::splat(r));
                 include(p + Vec2::splat(r));
             }
         }
     }
-    bounds.is_some_and(|r| r.expand(10.0).contains(pos))
+    bounds
+        .unwrap_or_else(|| Rect::from_center_size(to_screen(component.position), Vec2::splat(15.0)))
+}
+
+pub fn component_hit_test(
+    rect: Rect,
+    sheet: &Sheet,
+    component: &Component,
+    zoom: f32,
+    pan: Vec2,
+    pos: Pos2,
+) -> bool {
+    component_screen_bounds(rect, sheet, component, zoom, pan)
+        .expand(10.0)
+        .contains(pos)
 }
 fn world_origin(rect: Rect, sheet: &Sheet, scale: f32, pan: Vec2) -> Pos2 {
     let mut min = Point::new(0.0, 0.0);

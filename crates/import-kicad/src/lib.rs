@@ -337,14 +337,17 @@ fn parse_graphics(unit: &Node) -> Vec<SymbolGraphic> {
         }
     }
     for primitive in children(unit, "circle") {
-        if let (Some(center), Some(end)) = (
-            child(primitive, "center").and_then(point),
-            child(primitive, "end").and_then(point),
-        ) {
-            out.push(SymbolGraphic::Circle {
-                center,
-                radius: (center.x - end.x).hypot(center.y - end.y),
-            });
+        if let Some(center) = child(primitive, "center").and_then(point) {
+            let radius = child(primitive, "radius")
+                .and_then(|n| number(n, 1))
+                .or_else(|| {
+                    child(primitive, "end")
+                        .and_then(point)
+                        .map(|end| (center.x - end.x).hypot(center.y - end.y))
+                });
+            if let Some(radius) = radius.filter(|radius| *radius > 0.0) {
+                out.push(SymbolGraphic::Circle { center, radius });
+            }
         }
     }
     for primitive in children(unit, "arc") {
@@ -579,6 +582,10 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
             "label" | "global_label" | "hierarchical_label" => {
                 let name = value(rec).unwrap_or("").to_owned();
                 if let Some(at) = child(rec, "at").and_then(point) {
+                    let rotation_deg = child(rec, "at")
+                        .and_then(|node| number(node, 3))
+                        .unwrap_or(0.0);
+                    let shape = child(rec, "shape").and_then(value).map(str::to_owned);
                     let kind = match kind {
                         "global_label" => LabelKind::Global,
                         "hierarchical_label" => LabelKind::Hierarchical,
@@ -588,6 +595,8 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
                         id,
                         name,
                         position: at,
+                        rotation_deg,
+                        shape,
                         kind,
                         provenance: p,
                     });
@@ -767,11 +776,18 @@ mod tests {
         assert_eq!(sheet.junctions.len(), 205);
         assert_eq!(sheet.labels.len(), 152);
         for name in ["SW", "BAT_IN", "BAT_FUSE", "ANODE"] {
+            let label = sheet
+                .labels
+                .iter()
+                .find(|label| label.name == name && matches!(&label.kind, &LabelKind::Global))
+                .unwrap_or_else(|| panic!("global label {name} should be imported"));
             assert!(
-                sheet.labels.iter().any(|label| {
-                    label.name == name && matches!(&label.kind, &LabelKind::Global)
-                }),
-                "global label {name} should be imported"
+                label.shape.is_some(),
+                "global label {name} should retain its shape"
+            );
+            assert_ne!(
+                label.rotation_deg, 0.0,
+                "global label {name} should retain its orientation"
             );
         }
         assert_eq!(sheet.no_connects.len(), 38);
@@ -780,6 +796,17 @@ mod tests {
             .components
             .iter()
             .all(|component| !component.graphics.is_empty()));
+        for reference in ["H1", "H2", "H3", "H4"] {
+            let mounting_hole = sheet
+                .components
+                .iter()
+                .find(|component| component.reference == reference)
+                .expect("mounting-hole component should import");
+            assert!(mounting_hole.graphics.iter().any(|graphic| matches!(
+                graphic,
+                SymbolGraphic::Circle { radius, .. } if *radius > 0.0
+            )));
+        }
         let imported_pins: Vec<_> = sheet
             .components
             .iter()

@@ -125,6 +125,10 @@ pub struct Label {
     pub id: ObjectId,
     pub name: String,
     pub position: Point,
+    #[serde(default)]
+    pub rotation_deg: f64,
+    #[serde(default)]
+    pub shape: Option<String>,
     pub kind: LabelKind,
     pub provenance: Provenance,
 }
