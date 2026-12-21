@@ -1,11 +1,12 @@
 use eframe::egui;
-use schematic_model::{Component, LabelKind, Point, Project, Sheet};
+use schematic_model::{Component, Point, Project, Sheet};
 use std::{path::PathBuf, time::Duration};
 
 struct CircuitApp {
     project: Project,
     selected_sheet: usize,
     selected_component: Option<String>,
+    selected_label: Option<String>,
     zoom: f32,
     pan: egui::Vec2,
     source: Option<PathBuf>,
@@ -26,6 +27,7 @@ impl Default for CircuitApp {
             project: Project::empty("Untitled project"),
             selected_sheet: 0,
             selected_component: None,
+            selected_label: None,
             zoom: 3.0,
             pan: egui::Vec2::ZERO,
             source: None,
@@ -65,6 +67,7 @@ impl CircuitApp {
                 self.source = Some(path.clone());
                 self.selected_sheet = 0;
                 self.selected_component = None;
+                self.selected_label = None;
                 self.focus_position = None;
                 self.pan = egui::Vec2::ZERO;
                 self.error = None;
@@ -129,6 +132,27 @@ impl CircuitApp {
         let id = self.selected_component.as_ref()?;
         self.active_sheet()?.components.iter().find(|c| &c.id == id)
     }
+    fn toggle_label_bookmark(&mut self, sheet_id: &str, label_id: &str, name: &str) {
+        let existing = self
+            .config
+            .label_bookmarks
+            .iter()
+            .any(|bookmark| bookmark.sheet_id == sheet_id && bookmark.label_id == label_id);
+        if existing {
+            self.config
+                .label_bookmarks
+                .retain(|bookmark| bookmark.sheet_id != sheet_id || bookmark.label_id != label_id);
+        } else {
+            self.config
+                .label_bookmarks
+                .push(project_storage::LabelBookmark {
+                    sheet_id: sheet_id.to_owned(),
+                    label_id: label_id.to_owned(),
+                    name: name.to_owned(),
+                });
+        }
+        self.save_config();
+    }
     fn open_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Schematics", &["kicad_sch", "SchDoc"])
@@ -179,23 +203,50 @@ impl eframe::App for CircuitApp {
                 });
             });
         });
-        let label_bookmarks: Vec<(String, Point)> = self
-            .active_sheet()
-            .map(|sheet| {
-                sheet
-                    .labels
+        let label_bookmarks: Vec<(usize, String, String, String, Point)> = self
+            .config
+            .label_bookmarks
+            .iter()
+            .filter_map(|bookmark| {
+                self.project
+                    .sheets
                     .iter()
-                    .filter(|label| matches!(&label.kind, &LabelKind::Global))
-                    .map(|label| (label.name.clone(), label.position))
-                    .collect()
+                    .enumerate()
+                    .find_map(|(sheet_index, sheet)| {
+                        if sheet.id != bookmark.sheet_id {
+                            return None;
+                        }
+                        sheet
+                            .labels
+                            .iter()
+                            .find(|label| label.id == bookmark.label_id)
+                            .map(|label| {
+                                (
+                                    sheet_index,
+                                    sheet.name.clone(),
+                                    label.id.clone(),
+                                    label.name.clone(),
+                                    label.position,
+                                )
+                            })
+                    })
             })
-            .unwrap_or_default();
+            .collect();
         if self.show_project_panel {
             egui::SidePanel::left("project_tree")
                 .resizable(true)
                 .default_width(190.0)
                 .show(ctx, |ui| {
-                    ui.heading("Project");
+                    ui.horizontal(|ui| {
+                        ui.heading("Project");
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Hide project panel")
+                            .clicked()
+                        {
+                            self.show_project_panel = false;
+                        }
+                    });
                     ui.label(&self.project.name);
                     ui.separator();
                     ui.label("Sheets");
@@ -206,16 +257,23 @@ impl eframe::App for CircuitApp {
                         {
                             self.selected_sheet = i;
                             self.selected_component = None;
+                            self.selected_label = None;
                             self.focus_position = None;
                         }
                     }
                     ui.separator();
                     ui.heading("Label bookmarks");
                     if label_bookmarks.is_empty() {
-                        ui.small("No global labels on this sheet.");
+                        ui.small("Right-click a label to bookmark it.");
                     }
-                    for (name, position) in &label_bookmarks {
-                        if ui.small_button(format!("↗ {name}")).clicked() {
+                    for (sheet_index, sheet_name, label_id, name, position) in &label_bookmarks {
+                        if ui
+                            .small_button(format!("↗ {name} · {sheet_name}"))
+                            .clicked()
+                        {
+                            self.selected_sheet = *sheet_index;
+                            self.selected_label = Some(label_id.clone());
+                            self.selected_component = None;
                             self.focus_position = Some(*position);
                         }
                     }
@@ -317,6 +375,13 @@ impl eframe::App for CircuitApp {
                         {
                             self.show_symbol_search = true;
                         }
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Hide inspector panel")
+                            .clicked()
+                        {
+                            self.show_inspector_panel = false;
+                        }
                     });
                     ui.separator();
                     if self.show_symbol_search {
@@ -354,6 +419,7 @@ impl eframe::App for CircuitApp {
                                 {
                                     self.selected_sheet = *sheet_index;
                                     self.selected_component = Some(id.clone());
+                                    self.selected_label = None;
                                     self.focus_position = Some(*position);
                                 }
                             }
@@ -458,6 +524,24 @@ impl eframe::App for CircuitApp {
                         self.pan += rect.center() - screen;
                     }
                     schematic_renderer::draw(ui.painter(), rect, &sheet, self.zoom, self.pan);
+                    if let Some(label) = sheet
+                        .labels
+                        .iter()
+                        .find(|label| self.selected_label.as_deref() == Some(label.id.as_str()))
+                    {
+                        let position = schematic_renderer::screen_position(
+                            rect,
+                            &sheet,
+                            self.zoom,
+                            self.pan,
+                            label.position,
+                        );
+                        ui.painter().circle_stroke(
+                            position,
+                            8.0,
+                            egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 196, 102)),
+                        );
+                    }
                     if response.dragged() {
                         self.pan += response.drag_delta();
                     }
@@ -468,11 +552,53 @@ impl eframe::App for CircuitApp {
                         }
                         if response.clicked() {
                             if let Some(pos) = response.interact_pointer_pos() {
-                                self.selected_component =
-                                    hit_component(&sheet, pos, rect, self.zoom, self.pan);
+                                if let Some(label_id) =
+                                    hit_label(&sheet, pos, rect, self.zoom, self.pan)
+                                {
+                                    self.selected_label = Some(label_id);
+                                    self.selected_component = None;
+                                } else {
+                                    self.selected_label = None;
+                                    self.selected_component =
+                                        hit_component(&sheet, pos, rect, self.zoom, self.pan);
+                                }
                             }
                         }
                     }
+                    response.context_menu(|ui| {
+                        if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                            if let Some(label_id) =
+                                hit_label(&sheet, pos, rect, self.zoom, self.pan)
+                            {
+                                self.selected_label = Some(label_id);
+                                self.selected_component = None;
+                            }
+                        }
+                        let target = sheet
+                            .labels
+                            .iter()
+                            .find(|label| self.selected_label.as_deref() == Some(label.id.as_str()))
+                            .map(|label| (label.id.clone(), label.name.clone()));
+                        if let Some((label_id, label_name)) = target {
+                            let is_bookmarked =
+                                self.config.label_bookmarks.iter().any(|bookmark| {
+                                    bookmark.sheet_id == sheet.id && bookmark.label_id == label_id
+                                });
+                            ui.label(format!("Label: {label_name}"));
+                            if ui
+                                .button(if is_bookmarked {
+                                    "Remove bookmark"
+                                } else {
+                                    "Bookmark label"
+                                })
+                                .clicked()
+                            {
+                                self.toggle_label_bookmark(&sheet.id, &label_id, &label_name);
+                            }
+                        } else {
+                            ui.label("Select a label, then right-click to bookmark it.");
+                        }
+                    });
                     let zoom = self.zoom;
                     ui.painter().text(
                         rect.right_bottom() - egui::vec2(12.0, 12.0),
@@ -508,6 +634,21 @@ fn hit_component(
 ) -> Option<String> {
     sheet.components.iter().find_map(|c| {
         schematic_renderer::component_hit_test(rect, sheet, c, zoom, pan, pos).then(|| c.id.clone())
+    })
+}
+fn hit_label(
+    sheet: &Sheet,
+    pos: egui::Pos2,
+    rect: egui::Rect,
+    zoom: f32,
+    pan: egui::Vec2,
+) -> Option<String> {
+    sheet.labels.iter().find_map(|label| {
+        let anchor = schematic_renderer::screen_position(rect, sheet, zoom, pan, label.position);
+        let width = (label.name.chars().count() as f32 * 8.0 + 12.0).max(18.0);
+        let text_bounds =
+            egui::Rect::from_min_size(anchor + egui::vec2(2.0, -28.0), egui::vec2(width, 34.0));
+        (anchor.distance(pos) <= 10.0 || text_bounds.contains(pos)).then(|| label.id.clone())
     })
 }
 fn main() -> eframe::Result<()> {

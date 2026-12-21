@@ -2,6 +2,11 @@
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use schematic_model::*;
 pub const BACKGROUND: Color32 = Color32::from_rgb(18, 22, 29);
+// Painter font sizes are screen-space points and intentionally do not multiply by schematic zoom.
+const LABEL_TEXT_SIZE: f32 = 10.0;
+const COMPONENT_REFERENCE_SIZE: f32 = 10.0;
+const COMPONENT_VALUE_SIZE: f32 = 9.0;
+const GRAPHIC_TEXT_SIZE: f32 = 10.0;
 pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: Vec2) {
     painter.rect_filled(rect, 0.0, BACKGROUND);
     let scale = zoom.clamp(0.4, 40.0);
@@ -56,7 +61,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
             p + Vec2::new(6.0, -8.0),
             egui::Align2::LEFT_BOTTOM,
             &l.name,
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(LABEL_TEXT_SIZE),
             Color32::from_rgb(255, 208, 135),
         );
     }
@@ -150,7 +155,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
                 to_screen(reference_pos),
                 egui::Align2::CENTER_CENTER,
                 &c.reference,
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(COMPONENT_REFERENCE_SIZE),
                 Color32::WHITE,
             );
         }
@@ -159,7 +164,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
                 to_screen(value_pos),
                 egui::Align2::CENTER_CENTER,
                 &c.value,
-                egui::FontId::proportional(10.0),
+                egui::FontId::proportional(COMPONENT_VALUE_SIZE),
                 Color32::from_rgb(175, 191, 208),
             );
         }
@@ -169,7 +174,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
             to_screen(t.position),
             egui::Align2::LEFT_TOP,
             &t.text,
-            egui::FontId::proportional(12.0),
+            egui::FontId::proportional(GRAPHIC_TEXT_SIZE),
             Color32::from_rgb(205, 213, 224),
         );
     }

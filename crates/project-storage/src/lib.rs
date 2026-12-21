@@ -17,6 +17,8 @@ pub struct ProjectConfig {
     pub probes: Vec<Probe>,
     pub component_limits: Vec<ComponentLimit>,
     pub diagnostic_overrides: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub label_bookmarks: Vec<LabelBookmark>,
     pub ui: UiState,
 }
 impl Default for ProjectConfig {
@@ -30,9 +32,16 @@ impl Default for ProjectConfig {
             probes: vec![],
             component_limits: vec![],
             diagnostic_overrides: BTreeMap::new(),
+            label_bookmarks: vec![],
             ui: UiState::default(),
         }
     }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LabelBookmark {
+    pub sheet_id: String,
+    pub label_id: String,
+    pub name: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelMapping {
@@ -127,6 +136,22 @@ mod tests {
             sidecar_path(Path::new("/tmp/design.kicad_pro")),
             PathBuf::from("/tmp/design.circuitviz.json")
         );
+    }
+    #[test]
+    fn older_sidecars_default_to_no_label_bookmarks() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "source_hashes": {},
+            "model_mappings": [],
+            "supplies": [],
+            "wire_resistance": [],
+            "probes": [],
+            "component_limits": [],
+            "diagnostic_overrides": {},
+            "ui": {"selected_sheet": null, "zoom": 0.0, "pan": [0.0, 0.0], "analysis": null}
+        }"#;
+        let config: ProjectConfig = serde_json::from_str(legacy).unwrap();
+        assert!(config.label_bookmarks.is_empty());
     }
     #[test]
     fn default_round_trip() {
