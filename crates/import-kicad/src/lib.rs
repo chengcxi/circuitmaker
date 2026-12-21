@@ -148,11 +148,25 @@ fn prov(file: &str, id: &str) -> Provenance {
 
 type LibraryGraphics =
     std::collections::HashMap<String, std::collections::HashMap<i64, Vec<(i64, SymbolGraphic)>>>;
+type LibraryPins =
+    std::collections::HashMap<String, std::collections::HashMap<i64, Vec<(i64, LibraryPin)>>>;
 
-fn parse_library(root: &Node) -> LibraryGraphics {
-    let mut result = LibraryGraphics::new();
+#[derive(Debug, Clone)]
+struct LibraryPin {
+    name: String,
+    number: String,
+    electrical_type: Option<String>,
+    position: Point,
+    end: Point,
+    name_visible: bool,
+    number_visible: bool,
+}
+
+fn parse_library(root: &Node) -> (LibraryGraphics, LibraryPins) {
+    let mut graphics_result = LibraryGraphics::new();
+    let mut pins_result = LibraryPins::new();
     let Some(library) = child(root, "lib_symbols") else {
-        return result;
+        return (graphics_result, pins_result);
     };
     for definition in children(library, "symbol") {
         let Node::List(items) = definition else {
@@ -161,7 +175,16 @@ fn parse_library(root: &Node) -> LibraryGraphics {
         let Some(name) = items.get(1).and_then(atom) else {
             continue;
         };
-        let mut units = std::collections::HashMap::new();
+        let mut graphics_by_unit = std::collections::HashMap::new();
+        let mut pins_by_unit = std::collections::HashMap::new();
+        let name_visible = child(definition, "pin_names")
+            .and_then(|node| child(node, "hide"))
+            .and_then(value)
+            != Some("yes");
+        let number_visible = child(definition, "pin_numbers")
+            .and_then(|node| child(node, "hide"))
+            .and_then(value)
+            != Some("yes");
         for unit in children(definition, "symbol") {
             let Node::List(unit_items) = unit else {
                 continue;
@@ -180,15 +203,60 @@ fn parse_library(root: &Node) -> LibraryGraphics {
                 .unwrap_or(0);
             let graphics = parse_graphics(unit);
             if !graphics.is_empty() {
-                units
+                graphics_by_unit
                     .entry(unit_number)
                     .or_insert_with(Vec::new)
                     .extend(graphics.into_iter().map(|graphic| (style, graphic)));
             }
+            let pins = parse_library_pins(unit, name_visible, number_visible);
+            if !pins.is_empty() {
+                pins_by_unit
+                    .entry(unit_number)
+                    .or_insert_with(Vec::new)
+                    .extend(pins.into_iter().map(|pin| (style, pin)));
+            }
         }
-        result.insert(name.to_owned(), units);
+        graphics_result.insert(name.to_owned(), graphics_by_unit);
+        pins_result.insert(name.to_owned(), pins_by_unit);
     }
-    result
+    (graphics_result, pins_result)
+}
+
+fn parse_library_pins(unit: &Node, name_visible: bool, number_visible: bool) -> Vec<LibraryPin> {
+    children(unit, "pin")
+        .into_iter()
+        .filter_map(|pin| {
+            let at_node = child(pin, "at")?;
+            let position = point(at_node)?;
+            let angle = number(at_node, 3)?.to_radians();
+            let length = child(pin, "length").and_then(|n| number(n, 1))?;
+            let end = Point::new(
+                position.x + length * angle.cos(),
+                position.y + length * angle.sin(),
+            );
+            let name = child(pin, "name").and_then(value).unwrap_or("").to_owned();
+            let number = child(pin, "number")
+                .and_then(value)
+                .unwrap_or("")
+                .to_owned();
+            let electrical_type = if let Node::List(items) = pin {
+                items.get(1).and_then(atom).map(str::to_owned)
+            } else {
+                None
+            };
+            let show_name = name_visible && !name.is_empty() && name != "~";
+            let show_number = number_visible && !number.is_empty() && number != "~";
+            Some(LibraryPin {
+                name,
+                number,
+                electrical_type,
+                position,
+                end,
+                name_visible: show_name,
+                number_visible: show_number,
+            })
+        })
+        .collect()
 }
 
 fn component_graphics(
@@ -207,7 +275,7 @@ fn component_graphics(
         if let Some(unit_graphics) = units.get(&selected_unit) {
             selected.extend(unit_graphics.clone());
         } else if selected.is_empty() {
-            if let Some((_, fallback)) = units.iter().next() {
+            if let Some((_, fallback)) = units.iter().min_by_key(|(unit, _)| *unit) {
                 selected.extend(fallback.clone());
             }
         }
@@ -215,6 +283,33 @@ fn component_graphics(
     selected
         .into_iter()
         .filter_map(|(style, graphic)| (style == 0 || style == selected_style).then_some(graphic))
+        .collect()
+}
+
+fn component_pins(
+    library: &LibraryPins,
+    lib_id: Option<&str>,
+    unit: Option<i64>,
+    convert: Option<i64>,
+) -> Vec<LibraryPin> {
+    let Some(units) = lib_id.and_then(|id| library.get(id)) else {
+        return Vec::new();
+    };
+    let selected_unit = unit.unwrap_or(1);
+    let selected_style = convert.unwrap_or(1);
+    let mut selected = units.get(&0).cloned().unwrap_or_default();
+    if selected_unit != 0 {
+        if let Some(unit_pins) = units.get(&selected_unit) {
+            selected.extend(unit_pins.clone());
+        } else if selected.is_empty() {
+            if let Some((_, fallback)) = units.iter().min_by_key(|(unit, _)| *unit) {
+                selected.extend(fallback.clone());
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .filter_map(|(style, pin)| (style == 0 || style == selected_style).then_some(pin))
         .collect()
 }
 
@@ -279,6 +374,15 @@ fn parse_graphics(unit: &Node) -> Vec<SymbolGraphic> {
     out
 }
 
+fn transform_symbol_point(origin: Point, rotation_deg: f64, local: Point) -> Point {
+    let angle = rotation_deg.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    Point::new(
+        origin.x + local.x * cos - local.y * sin,
+        origin.y - (local.x * sin + local.y * cos),
+    )
+}
+
 fn arc_points(start: Point, mid: Point, end: Point) -> Vec<Point> {
     let (x1, y1, x2, y2, x3, y3) = (start.x, start.y, mid.x, mid.y, end.x, end.y);
     let d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
@@ -335,7 +439,7 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
             .unwrap_or(file_name),
     );
     project.source_files.push(file_name.into());
-    let library_graphics = parse_library(&root);
+    let (library_graphics, library_pins) = parse_library(&root);
     let sheet_id = uuid(&root, "root");
     let mut sheet = Sheet {
         id: sheet_id.clone(),
@@ -551,6 +655,27 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
                     }
                 }
                 let graphics = component_graphics(&library_graphics, lib.as_deref(), unit, convert);
+                let pins = component_pins(&library_pins, lib.as_deref(), unit, convert)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, pin)| {
+                        let pin_id = format!("{id}:pin:{index}");
+                        let mut pin_provenance = p.clone();
+                        pin_provenance.imported_id = pin_id.clone();
+                        pin_provenance.source.source_id = Some(pin_id.clone());
+                        Pin {
+                            id: pin_id,
+                            number: pin.number,
+                            name: pin.name,
+                            electrical_type: pin.electrical_type,
+                            position: transform_symbol_point(at, rotation, pin.position),
+                            end: transform_symbol_point(at, rotation, pin.end),
+                            name_visible: pin.name_visible,
+                            number_visible: pin.number_visible,
+                            provenance: pin_provenance,
+                        }
+                    })
+                    .collect();
                 if graphics.is_empty() && lib.is_some() {
                     project.warnings.push(ImportWarning {
                         code: "KICAD_SYMBOL_GEOMETRY_UNRESOLVED".into(),
@@ -572,7 +697,7 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
                     hidden_properties,
                     graphics,
 
-                    pins: vec![],
+                    pins,
                     provenance: p,
                 });
             }
@@ -647,6 +772,21 @@ mod tests {
             .components
             .iter()
             .all(|component| !component.graphics.is_empty()));
+        let imported_pins: Vec<_> = sheet
+            .components
+            .iter()
+            .flat_map(|component| &component.pins)
+            .collect();
+        assert!(
+            !imported_pins.is_empty(),
+            "embedded symbol pins should import"
+        );
+        assert!(imported_pins
+            .iter()
+            .any(|pin| pin.name_visible && !pin.name.is_empty()));
+        assert!(imported_pins
+            .iter()
+            .any(|pin| pin.number_visible && !pin.number.is_empty()));
         assert!(!p
             .warnings
             .iter()
