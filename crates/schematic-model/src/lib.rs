@@ -52,6 +52,10 @@ impl Provenance {
         }
     }
 }
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pin {
     pub id: ObjectId,
@@ -61,6 +65,10 @@ pub struct Pin {
     pub position: Point,
     #[serde(default)]
     pub end: Point,
+    #[serde(default = "default_true")]
+    pub name_visible: bool,
+    #[serde(default = "default_true")]
+    pub number_visible: bool,
     pub provenance: Provenance,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

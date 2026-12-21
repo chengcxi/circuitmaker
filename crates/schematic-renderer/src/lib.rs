@@ -103,6 +103,43 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
                 [to_screen(pin.position), to_screen(pin.end)],
                 Stroke::new(1.2_f32, Color32::from_rgb(174, 189, 202)),
             );
+            let direction = Vec2::new(
+                (pin.end.x - pin.position.x) as f32,
+                (pin.end.y - pin.position.y) as f32,
+            );
+            let direction_length = direction.length();
+            let direction = if direction_length > 0.0 {
+                direction / direction_length
+            } else {
+                Vec2::new(0.0, 0.0)
+            };
+            let normal = Vec2::new(-direction.y, direction.x);
+            if pin.name_visible && !pin.name.is_empty() && pin.name != "~" {
+                let name_pos = Point::new(
+                    pin.end.x + normal.x as f64 * 0.35,
+                    pin.end.y + normal.y as f64 * 0.35,
+                );
+                painter.text(
+                    to_screen(name_pos),
+                    egui::Align2::CENTER_CENTER,
+                    &pin.name,
+                    egui::FontId::proportional(9.0),
+                    Color32::from_rgb(154, 220, 183),
+                );
+            }
+            if pin.number_visible && !pin.number.is_empty() && pin.number != "~" {
+                let number_pos = Point::new(
+                    pin.position.x - direction.x as f64 * 0.35,
+                    pin.position.y - direction.y as f64 * 0.35,
+                );
+                painter.text(
+                    to_screen(number_pos),
+                    egui::Align2::CENTER_CENTER,
+                    &pin.number,
+                    egui::FontId::proportional(8.0),
+                    Color32::from_rgb(171, 191, 208),
+                );
+            }
         }
         let reference_pos = c
             .property_positions
