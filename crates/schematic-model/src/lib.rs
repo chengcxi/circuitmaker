@@ -59,7 +59,16 @@ pub struct Pin {
     pub name: String,
     pub electrical_type: Option<String>,
     pub position: Point,
+    #[serde(default)]
+    pub end: Point,
     pub provenance: Provenance,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SymbolGraphic {
+    Polyline { points: Vec<Point> },
+    Rectangle { start: Point, end: Point },
+    Circle { center: Point, radius: f64 },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Component {
@@ -70,7 +79,15 @@ pub struct Component {
     pub position: Point,
     pub rotation_deg: f64,
     pub unit: Option<i64>,
+    #[serde(default)]
+    pub convert: Option<i64>,
     pub properties: BTreeMap<String, String>,
+    #[serde(default)]
+    pub property_positions: BTreeMap<String, Point>,
+    #[serde(default)]
+    pub hidden_properties: Vec<String>,
+    #[serde(default)]
+    pub graphics: Vec<SymbolGraphic>,
     pub pins: Vec<Pin>,
     pub provenance: Provenance,
 }
@@ -124,6 +141,8 @@ pub struct Sheet {
     pub parent: Option<String>,
     pub components: Vec<Component>,
     pub wires: Vec<Wire>,
+    #[serde(default)]
+    pub buses: Vec<Wire>,
     pub junctions: Vec<Junction>,
     pub labels: Vec<Label>,
     pub no_connects: Vec<NoConnect>,

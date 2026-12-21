@@ -146,6 +146,167 @@ fn prov(file: &str, id: &str) -> Provenance {
     Provenance::new(SourceFormat::KiCad, file, id, &[])
 }
 
+type LibraryGraphics =
+    std::collections::HashMap<String, std::collections::HashMap<i64, Vec<(i64, SymbolGraphic)>>>;
+
+fn parse_library(root: &Node) -> LibraryGraphics {
+    let mut result = LibraryGraphics::new();
+    let Some(library) = child(root, "lib_symbols") else {
+        return result;
+    };
+    for definition in children(library, "symbol") {
+        let Node::List(items) = definition else {
+            continue;
+        };
+        let Some(name) = items.get(1).and_then(atom) else {
+            continue;
+        };
+        let mut units = std::collections::HashMap::new();
+        for unit in children(definition, "symbol") {
+            let Node::List(unit_items) = unit else {
+                continue;
+            };
+            let Some(unit_name) = unit_items.get(1).and_then(atom) else {
+                continue;
+            };
+            let mut suffixes = unit_name.rsplit('_');
+            let style = suffixes
+                .next()
+                .and_then(|n| n.parse::<i64>().ok())
+                .unwrap_or(1);
+            let unit_number = suffixes
+                .next()
+                .and_then(|n| n.parse::<i64>().ok())
+                .unwrap_or(0);
+            let graphics = parse_graphics(unit);
+            if !graphics.is_empty() {
+                units
+                    .entry(unit_number)
+                    .or_insert_with(Vec::new)
+                    .extend(graphics.into_iter().map(|graphic| (style, graphic)));
+            }
+        }
+        result.insert(name.to_owned(), units);
+    }
+    result
+}
+
+fn component_graphics(
+    library: &LibraryGraphics,
+    lib_id: Option<&str>,
+    unit: Option<i64>,
+    convert: Option<i64>,
+) -> Vec<SymbolGraphic> {
+    let Some(units) = lib_id.and_then(|id| library.get(id)) else {
+        return Vec::new();
+    };
+    let selected_unit = unit.unwrap_or(1);
+    let selected_style = convert.unwrap_or(1);
+    let mut selected = units.get(&0).cloned().unwrap_or_default();
+    if selected_unit != 0 {
+        if let Some(unit_graphics) = units.get(&selected_unit) {
+            selected.extend(unit_graphics.clone());
+        } else if selected.is_empty() {
+            if let Some((_, fallback)) = units.iter().next() {
+                selected.extend(fallback.clone());
+            }
+        }
+    }
+    selected
+        .into_iter()
+        .filter_map(|(style, graphic)| (style == 0 || style == selected_style).then_some(graphic))
+        .collect()
+}
+
+fn parse_graphics(unit: &Node) -> Vec<SymbolGraphic> {
+    let mut out = Vec::new();
+    for primitive in children(unit, "polyline") {
+        let points = child(primitive, "pts")
+            .map(|pts| {
+                children(pts, "xy")
+                    .into_iter()
+                    .filter_map(|xy| point(xy))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if points.len() >= 2 {
+            out.push(SymbolGraphic::Polyline { points });
+        }
+    }
+    for primitive in children(unit, "rectangle") {
+        if let (Some(start), Some(end)) = (
+            child(primitive, "start").and_then(point),
+            child(primitive, "end").and_then(point),
+        ) {
+            out.push(SymbolGraphic::Rectangle { start, end });
+        }
+    }
+    for primitive in children(unit, "circle") {
+        if let (Some(center), Some(end)) = (
+            child(primitive, "center").and_then(point),
+            child(primitive, "end").and_then(point),
+        ) {
+            out.push(SymbolGraphic::Circle {
+                center,
+                radius: (center.x - end.x).hypot(center.y - end.y),
+            });
+        }
+    }
+    for primitive in children(unit, "arc") {
+        if let (Some(start), Some(mid), Some(end)) = (
+            child(primitive, "start").and_then(point),
+            child(primitive, "mid").and_then(point),
+            child(primitive, "end").and_then(point),
+        ) {
+            out.push(SymbolGraphic::Polyline {
+                points: arc_points(start, mid, end),
+            });
+        }
+    }
+    for pin in children(unit, "pin") {
+        if let (Some(at), Some(angle), Some(length)) = (
+            child(pin, "at").and_then(point),
+            child(pin, "at").and_then(|n| number(n, 3)),
+            child(pin, "length").and_then(|n| number(n, 1)),
+        ) {
+            let angle = angle.to_radians();
+            let end = Point::new(at.x + length * angle.cos(), at.y + length * angle.sin());
+            out.push(SymbolGraphic::Polyline {
+                points: vec![at, end],
+            });
+        }
+    }
+    out
+}
+
+fn arc_points(start: Point, mid: Point, end: Point) -> Vec<Point> {
+    let (x1, y1, x2, y2, x3, y3) = (start.x, start.y, mid.x, mid.y, end.x, end.y);
+    let d = 2.0 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
+    if d.abs() < f64::EPSILON {
+        return vec![start, mid, end];
+    }
+    let c1 = x1 * x1 + y1 * y1;
+    let c2 = x2 * x2 + y2 * y2;
+    let c3 = x3 * x3 + y3 * y3;
+    let cx = (c1 * (y2 - y3) + c2 * (y3 - y1) + c3 * (y1 - y2)) / d;
+    let cy = (c1 * (x3 - x2) + c2 * (x1 - x3) + c3 * (x2 - x1)) / d;
+    let a1 = (y1 - cy).atan2(x1 - cx);
+    let am = (y2 - cy).atan2(x2 - cx);
+    let a3 = (y3 - cy).atan2(x3 - cx);
+    let tau = std::f64::consts::TAU;
+    let ccw = (a3 - a1).rem_euclid(tau);
+    let mid_ccw = (am - a1).rem_euclid(tau);
+    let sweep = if mid_ccw <= ccw { ccw } else { ccw - tau };
+    let radius = (x1 - cx).hypot(y1 - cy);
+    let steps = ((sweep.abs() / (std::f64::consts::PI / 12.0)).ceil() as usize).clamp(2, 48);
+    (0..=steps)
+        .map(|i| {
+            let a = a1 + sweep * i as f64 / steps as f64;
+            Point::new(cx + radius * a.cos(), cy + radius * a.sin())
+        })
+        .collect()
+}
+
 pub fn import_str(source: &str, file_name: &str) -> Result<Project, ImportError> {
     import_bytes(source.as_bytes(), file_name)
 }
@@ -174,6 +335,7 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
             .unwrap_or(file_name),
     );
     project.source_files.push(file_name.into());
+    let library_graphics = parse_library(&root);
     let sheet_id = uuid(&root, "root");
     let mut sheet = Sheet {
         id: sheet_id.clone(),
@@ -182,6 +344,7 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
         parent: None,
         components: vec![],
         wires: vec![],
+        buses: vec![],
         junctions: vec![],
         labels: vec![],
         no_connects: vec![],
@@ -202,6 +365,7 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
         "lib_symbols",
         "junction",
         "wire",
+        "bus",
         "label",
         "global_label",
         "hierarchical_label",
@@ -268,6 +432,35 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
                         "KICAD_INVALID_WIRE",
                         "Wire has no points record.",
                     ));
+                }
+            }
+            "bus" => {
+                if let Some(pts) = child(rec, "pts") {
+                    let xy = children(pts, "xy");
+                    if xy.len() >= 2 {
+                        if let (Some(start), Some(end)) = (point(xy[0]), point(xy[1])) {
+                            sheet.buses.push(Wire {
+                                id,
+                                start,
+                                end,
+                                provenance: p,
+                            });
+                        } else {
+                            project.warnings.push(warn(
+                                file_name,
+                                &id,
+                                "KICAD_INVALID_BUS",
+                                "Bus endpoint has invalid coordinates.",
+                            ));
+                        }
+                    } else {
+                        project.warnings.push(warn(
+                            file_name,
+                            &id,
+                            "KICAD_INVALID_BUS",
+                            "Bus has fewer than two points.",
+                        ));
+                    }
                 }
             }
             "junction" => {
@@ -338,6 +531,33 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
                 let unit = child(rec, "unit")
                     .and_then(value)
                     .and_then(|s| s.parse().ok());
+                let convert = child(rec, "convert")
+                    .and_then(value)
+                    .and_then(|s| s.parse().ok());
+                let mut property_positions = std::collections::BTreeMap::new();
+                let mut hidden_properties = Vec::new();
+                for prop in children(rec, "property") {
+                    let Node::List(items) = prop else {
+                        continue;
+                    };
+                    let Some(name) = items.get(1).and_then(atom) else {
+                        continue;
+                    };
+                    if let Some(at) = child(prop, "at").and_then(point) {
+                        property_positions.insert(name.to_owned(), at);
+                    }
+                    if child(prop, "hide").and_then(value) == Some("yes") {
+                        hidden_properties.push(name.to_owned());
+                    }
+                }
+                let graphics = component_graphics(&library_graphics, lib.as_deref(), unit, convert);
+                if graphics.is_empty() && lib.is_some() {
+                    project.warnings.push(ImportWarning {
+                        code: "KICAD_SYMBOL_GEOMETRY_UNRESOLVED".into(),
+                        message: format!("No supported embedded display geometry was found for component {} ({}).", reference, lib.as_deref().unwrap_or("unknown library symbol")),
+                        source: Some(p.clone()),
+                    });
+                }
                 sheet.components.push(Component {
                     id,
                     reference,
@@ -346,24 +566,17 @@ pub fn import_bytes(bytes: &[u8], file_name: &str) -> Result<Project, ImportErro
                     position: at,
                     rotation_deg: rotation,
                     unit,
+                    convert,
                     properties: props,
+                    property_positions,
+                    hidden_properties,
+                    graphics,
+
                     pins: vec![],
                     provenance: p,
                 });
             }
             _ => {}
-        }
-    }
-    if let Some(lib) = child(&root, "lib_symbols") {
-        let n = children(lib, "symbol").len();
-        if n > 0 {
-            project.warnings.push(ImportWarning {
-                code: "KICAD_SYMBOL_GEOMETRY_PENDING".into(),
-                message: format!(
-                    "Found {n} embedded symbol definitions; symbol pin/display geometry is not yet resolved in this importer."
-                ),
-                source: None,
-            });
         }
     }
     project.sheets.push(sheet);
@@ -413,5 +626,30 @@ mod tests {
         .unwrap();
         assert_eq!(p.sheets[0].components[0].reference, "R1");
         assert_eq!(p.sheets[0].wires.len(), 1);
+    }
+
+    #[test]
+    fn hotfire_board_import_inventory_regression() {
+        let p = import_str(
+            include_str!("../../../Hotfire-Board.kicad_sch"),
+            "Hotfire-Board.kicad_sch",
+        )
+        .unwrap();
+        let sheet = &p.sheets[0];
+        assert_eq!(sheet.components.len(), 470);
+        assert_eq!(sheet.wires.len(), 605);
+        assert_eq!(sheet.buses.len(), 27);
+        assert_eq!(sheet.junctions.len(), 205);
+        assert_eq!(sheet.labels.len(), 152);
+        assert_eq!(sheet.no_connects.len(), 38);
+        assert_eq!(sheet.texts.len(), 10);
+        assert!(sheet
+            .components
+            .iter()
+            .all(|component| !component.graphics.is_empty()));
+        assert!(!p
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "KICAD_UNSUPPORTED_RECORD"));
     }
 }

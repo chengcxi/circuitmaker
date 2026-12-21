@@ -182,6 +182,7 @@ mod tests {
             parent: None,
             components: vec![],
             wires,
+            buses: vec![],
             junctions,
             labels,
             no_connects: vec![],

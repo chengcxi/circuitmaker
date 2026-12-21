@@ -23,6 +23,12 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
         }
         x += spacing;
     }
+    for bus in &sheet.buses {
+        painter.line_segment(
+            [to_screen(bus.start), to_screen(bus.end)],
+            Stroke::new(3.0_f32, Color32::from_rgb(104, 157, 224)),
+        );
+    }
     for w in &sheet.wires {
         painter.line_segment(
             [to_screen(w.start), to_screen(w.end)],
@@ -56,29 +62,76 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
     }
     for c in &sheet.components {
         let p = to_screen(c.position);
-        let size = Vec2::new(30.0, 22.0);
-        let r = Rect::from_center_size(p, size);
-        painter.rect_filled(r, 3.0, Color32::from_rgb(38, 49, 63));
-        painter.rect_stroke(
-            r,
-            3.0,
-            Stroke::new(1.4_f32, Color32::from_rgb(108, 157, 201)),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            p,
-            egui::Align2::CENTER_CENTER,
-            &c.reference,
-            egui::FontId::proportional(11.0),
-            Color32::WHITE,
-        );
-        painter.text(
-            p + Vec2::new(0.0, 17.0),
-            egui::Align2::CENTER_TOP,
-            &c.value,
-            egui::FontId::proportional(10.0),
-            Color32::from_rgb(175, 191, 208),
-        );
+        if c.graphics.is_empty() {
+            let r = Rect::from_center_size(p, Vec2::new(30.0, 22.0));
+            painter.rect_filled(r, 3.0, Color32::from_rgb(38, 49, 63));
+            painter.rect_stroke(
+                r,
+                3.0,
+                Stroke::new(1.4_f32, Color32::from_rgb(108, 157, 201)),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            for graphic in &c.graphics {
+                match graphic {
+                    SymbolGraphic::Polyline { points } => {
+                        draw_symbol_polyline(painter, &to_screen, c, points)
+                    }
+                    SymbolGraphic::Rectangle { start, end } => {
+                        let points = [
+                            *start,
+                            Point::new(end.x, start.y),
+                            *end,
+                            Point::new(start.x, end.y),
+                            *start,
+                        ];
+                        draw_symbol_polyline(painter, &to_screen, c, &points);
+                    }
+                    SymbolGraphic::Circle { center, radius } => {
+                        let center = to_screen(component_world_point(c, *center));
+                        painter.circle_stroke(
+                            center,
+                            (*radius as f32 * scale).abs(),
+                            Stroke::new(1.4_f32, Color32::from_rgb(108, 157, 201)),
+                        );
+                    }
+                }
+            }
+        }
+        for pin in &c.pins {
+            painter.line_segment(
+                [to_screen(pin.position), to_screen(pin.end)],
+                Stroke::new(1.2_f32, Color32::from_rgb(174, 189, 202)),
+            );
+        }
+        let reference_pos = c
+            .property_positions
+            .get("Reference")
+            .copied()
+            .unwrap_or(Point::new(c.position.x, c.position.y - 4.0));
+        let value_pos = c
+            .property_positions
+            .get("Value")
+            .copied()
+            .unwrap_or(Point::new(c.position.x, c.position.y + 4.0));
+        if !c.hidden_properties.iter().any(|name| name == "Reference") {
+            painter.text(
+                to_screen(reference_pos),
+                egui::Align2::CENTER_CENTER,
+                &c.reference,
+                egui::FontId::proportional(11.0),
+                Color32::WHITE,
+            );
+        }
+        if !c.hidden_properties.iter().any(|name| name == "Value") {
+            painter.text(
+                to_screen(value_pos),
+                egui::Align2::CENTER_CENTER,
+                &c.value,
+                egui::FontId::proportional(10.0),
+                Color32::from_rgb(175, 191, 208),
+            );
+        }
     }
     for t in &sheet.texts {
         painter.text(
@@ -90,6 +143,30 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
         );
     }
 }
+fn component_world_point(component: &Component, local: Point) -> Point {
+    let angle = component.rotation_deg.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let x = local.x * cos - local.y * sin;
+    let y_up = local.x * sin + local.y * cos;
+    Point::new(component.position.x + x, component.position.y - y_up)
+}
+
+fn draw_symbol_polyline<F: Fn(Point) -> Pos2>(
+    painter: &egui::Painter,
+    to_screen: &F,
+    component: &Component,
+    points: &[Point],
+) {
+    for pair in points.windows(2) {
+        let start = to_screen(component_world_point(component, pair[0]));
+        let end = to_screen(component_world_point(component, pair[1]));
+        painter.line_segment(
+            [start, end],
+            Stroke::new(1.4_f32, Color32::from_rgb(108, 157, 201)),
+        );
+    }
+}
+
 pub fn screen_position(rect: Rect, sheet: &Sheet, zoom: f32, pan: Vec2, p: Point) -> Pos2 {
     let scale = zoom.clamp(0.4, 40.0);
     let origin = world_origin(rect, sheet, scale, pan);
@@ -97,6 +174,60 @@ pub fn screen_position(rect: Rect, sheet: &Sheet, zoom: f32, pan: Vec2, p: Point
         origin.x + (p.x as f32) * scale,
         origin.y + (p.y as f32) * scale,
     )
+}
+
+pub fn component_hit_test(
+    rect: Rect,
+    sheet: &Sheet,
+    component: &Component,
+    zoom: f32,
+    pan: Vec2,
+    pos: Pos2,
+) -> bool {
+    let scale = zoom.clamp(0.4, 40.0);
+    let origin = world_origin(rect, sheet, scale, pan);
+    let to_screen = |point: Point| {
+        Pos2::new(
+            origin.x + point.x as f32 * scale,
+            origin.y + point.y as f32 * scale,
+        )
+    };
+    if component.graphics.is_empty() {
+        return to_screen(component.position).distance(pos) < 20.0;
+    }
+    let mut bounds: Option<Rect> = None;
+    let mut include = |point: Pos2| {
+        bounds = Some(match bounds {
+            Some(r) => r.union(Rect::from_min_max(point, point)),
+            None => Rect::from_min_max(point, point),
+        });
+    };
+    for graphic in &component.graphics {
+        match graphic {
+            SymbolGraphic::Polyline { points } => {
+                for point in points {
+                    include(to_screen(component_world_point(component, *point)));
+                }
+            }
+            SymbolGraphic::Rectangle { start, end } => {
+                for point in [
+                    *start,
+                    Point::new(end.x, start.y),
+                    *end,
+                    Point::new(start.x, end.y),
+                ] {
+                    include(to_screen(component_world_point(component, point)));
+                }
+            }
+            SymbolGraphic::Circle { center, radius } => {
+                let p = to_screen(component_world_point(component, *center));
+                let r = (*radius as f32 * zoom.clamp(0.4, 40.0)).abs();
+                include(p - Vec2::splat(r));
+                include(p + Vec2::splat(r));
+            }
+        }
+    }
+    bounds.is_some_and(|r| r.expand(10.0).contains(pos))
 }
 fn world_origin(rect: Rect, sheet: &Sheet, scale: f32, pan: Vec2) -> Pos2 {
     let mut min = Point::new(0.0, 0.0);
@@ -107,12 +238,44 @@ fn world_origin(rect: Rect, sheet: &Sheet, scale: f32, pan: Vec2) -> Pos2 {
         max.x = max.x.max(p.x);
         max.y = max.y.max(p.y);
     };
-    for w in &sheet.wires {
+    for w in sheet.wires.iter().chain(&sheet.buses) {
         add(w.start);
         add(w.end);
     }
     for c in &sheet.components {
         add(c.position);
+        for graphic in &c.graphics {
+            match graphic {
+                SymbolGraphic::Polyline { points } => {
+                    for point in points {
+                        add(component_world_point(c, *point));
+                    }
+                }
+                SymbolGraphic::Rectangle { start, end } => {
+                    for point in [
+                        *start,
+                        Point::new(end.x, start.y),
+                        *end,
+                        Point::new(start.x, end.y),
+                    ] {
+                        add(component_world_point(c, point));
+                    }
+                }
+                SymbolGraphic::Circle { center, radius } => {
+                    for point in [
+                        Point::new(center.x - radius, center.y),
+                        Point::new(center.x + radius, center.y),
+                        Point::new(center.x, center.y - radius),
+                        Point::new(center.x, center.y + radius),
+                    ] {
+                        add(component_world_point(c, point));
+                    }
+                }
+            }
+        }
+        for position in c.property_positions.values() {
+            add(*position);
+        }
     }
     for l in &sheet.labels {
         add(l.position);
@@ -130,6 +293,30 @@ fn world_origin(rect: Rect, sheet: &Sheet, scale: f32, pan: Vec2) -> Pos2 {
 mod tests {
     use super::*;
     #[test]
+    fn symbol_transform_matches_kicad_y_up_coordinates() {
+        let component = Component {
+            id: "c".into(),
+            reference: "R1".into(),
+            value: "10k".into(),
+            library_id: None,
+            position: Point::new(10.0, 20.0),
+            rotation_deg: 0.0,
+            unit: Some(1),
+            convert: Some(1),
+            properties: Default::default(),
+            property_positions: Default::default(),
+            hidden_properties: vec![],
+            graphics: vec![],
+            pins: vec![],
+            provenance: Provenance::new(SourceFormat::Native, "", "c", &[]),
+        };
+        assert_eq!(
+            component_world_point(&component, Point::new(3.0, -4.0)),
+            Point::new(13.0, 24.0)
+        );
+    }
+
+    #[test]
     fn empty_sheet_draw_bounds_are_finite() {
         let s = Sheet {
             id: "s".into(),
@@ -138,6 +325,7 @@ mod tests {
             parent: None,
             components: vec![],
             wires: vec![],
+            buses: vec![],
             junctions: vec![],
             labels: vec![],
             no_connects: vec![],

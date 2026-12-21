@@ -71,7 +71,7 @@ impl CircuitApp {
                     Err(_) => Default::default(),
                 };
                 self.status = format!(
-                    "Imported {} sheet(s), {} component(s), {} wire(s).",
+                    "Imported {} sheet(s), {} component(s), {} wire(s), {} bus segment(s).",
                     self.project.sheets.len(),
                     self.project
                         .sheets
@@ -82,6 +82,11 @@ impl CircuitApp {
                         .sheets
                         .iter()
                         .map(|s| s.wires.len())
+                        .sum::<usize>(),
+                    self.project
+                        .sheets
+                        .iter()
+                        .map(|s| s.buses.len())
                         .sum::<usize>()
                 );
             }
@@ -364,8 +369,7 @@ fn hit_component(
     pan: egui::Vec2,
 ) -> Option<String> {
     sheet.components.iter().find_map(|c| {
-        let p = schematic_renderer::screen_position(rect, sheet, zoom, pan, c.position);
-        (p.distance(pos) < 20.0).then(|| c.id.clone())
+        schematic_renderer::component_hit_test(rect, sheet, c, zoom, pan, pos).then(|| c.id.clone())
     })
 }
 fn main() -> eframe::Result<()> {
