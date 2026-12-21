@@ -244,14 +244,16 @@ fn parse_library_pins(unit: &Node, name_visible: bool, number_visible: bool) -> 
             } else {
                 None
             };
+            let show_name = name_visible && !name.is_empty() && name != "~";
+            let show_number = number_visible && !number.is_empty() && number != "~";
             Some(LibraryPin {
                 name,
                 number,
                 electrical_type,
                 position,
                 end,
-                name_visible: name_visible && !name.is_empty() && name != "~",
-                number_visible: number_visible && !number.is_empty() && number != "~",
+                name_visible: show_name,
+                number_visible: show_number,
             })
         })
         .collect()
