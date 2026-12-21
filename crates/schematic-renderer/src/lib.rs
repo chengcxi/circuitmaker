@@ -115,12 +115,9 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
             };
             let normal = Vec2::new(-direction.y, direction.x);
             if pin.name_visible && !pin.name.is_empty() && pin.name != "~" {
-                let name_pos = Point::new(
-                    pin.end.x + normal.x as f64 * 0.35,
-                    pin.end.y + normal.y as f64 * 0.35,
-                );
+                let name_pos = to_screen(pin.end) + normal * 4.5;
                 painter.text(
-                    to_screen(name_pos),
+                    name_pos,
                     egui::Align2::CENTER_CENTER,
                     &pin.name,
                     egui::FontId::proportional(9.0),
@@ -128,12 +125,9 @@ pub fn draw(painter: &egui::Painter, rect: Rect, sheet: &Sheet, zoom: f32, pan: 
                 );
             }
             if pin.number_visible && !pin.number.is_empty() && pin.number != "~" {
-                let number_pos = Point::new(
-                    pin.position.x - direction.x as f64 * 0.35,
-                    pin.position.y - direction.y as f64 * 0.35,
-                );
+                let number_pos = to_screen(pin.position) + normal * 4.5;
                 painter.text(
-                    to_screen(number_pos),
+                    number_pos,
                     egui::Align2::CENTER_CENTER,
                     &pin.number,
                     egui::FontId::proportional(8.0),
