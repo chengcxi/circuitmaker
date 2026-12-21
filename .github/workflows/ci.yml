@@ -19,5 +19,16 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xinput-dev libxcb-randr0-dev libxcb-xinerama0-dev libxcb-cursor-dev libxcb-xkb-dev libxcb-keysyms1-dev libxcb-icccm4-dev libxcb-dri3-dev libxcb-present-dev libxcb-sync-dev libxcb-util-dev libxcb-image0-dev libxcb-render-util0-dev libxcb-xfixes0-dev libxcb-shm0-dev
       - run: cargo fmt --all -- --check
-      - run: cargo test --workspace
+      - name: Test workspace
+        shell: bash
+        run: |
+          if ! cargo test --workspace > cargo-test-output.txt 2>&1; then
+            cat cargo-test-output.txt
+            printf '## Cargo test failure (last 40 lines)\n\n```text\n' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 40 cargo-test-output.txt >> "$GITHUB_STEP_SUMMARY"
+            printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+            details="$(tail -n 30 cargo-test-output.txt | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')"
+            echo "::error title=Cargo tests failed::$details"
+            exit 1
+          fi
       - run: cargo clippy --workspace --all-targets
