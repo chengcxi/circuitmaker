@@ -225,7 +225,7 @@ fn draw_label<F: Fn(Point) -> Pos2>(
     );
     let text_shape =
         egui::epaint::TextShape::new(center - rotated_half, galley, color).with_angle(angle);
-    painter.add(text_shape.into());
+    painter.add(text_shape);
 }
 
 fn component_world_point(component: &Component, local: Point) -> Point {
