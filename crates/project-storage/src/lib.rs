@@ -16,6 +16,8 @@ pub struct ProjectConfig {
     pub schema_version: u32,
     pub source_hashes: BTreeMap<String, String>,
     pub model_mappings: Vec<ModelMapping>,
+    #[serde(default)]
+    pub simulation_component_overrides: Vec<SimulationComponentOverride>,
     pub supplies: Vec<VirtualSupply>,
     pub wire_resistance: Vec<WireResistance>,
     pub probes: Vec<Probe>,
@@ -27,6 +29,8 @@ pub struct ProjectConfig {
     pub simulation_design: SimulationDesign,
     #[serde(default = "default_simulation_timeout_ms")]
     pub simulation_timeout_ms: u64,
+    #[serde(default)]
+    pub simulation_analysis: SimulationAnalysisSettings,
     pub ui: UiState,
 }
 impl Default for ProjectConfig {
@@ -35,6 +39,7 @@ impl Default for ProjectConfig {
             schema_version: SCHEMA_VERSION,
             source_hashes: BTreeMap::new(),
             model_mappings: vec![],
+            simulation_component_overrides: vec![],
             supplies: vec![],
             wire_resistance: vec![],
             probes: vec![],
@@ -43,8 +48,34 @@ impl Default for ProjectConfig {
             label_bookmarks: vec![],
             simulation_design: SimulationDesign::default(),
             simulation_timeout_ms: default_simulation_timeout_ms(),
+            simulation_analysis: SimulationAnalysisSettings::default(),
             ui: UiState::default(),
         }
+    }
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SimulationAnalysisKind { #[default] OperatingPoint, Transient, DcSweep, Ac }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SimulationAnalysisSettings {
+    pub kind: SimulationAnalysisKind,
+    pub transient_step_s: f64,
+    pub transient_stop_s: f64,
+    pub dc_source: String,
+    pub dc_start: f64,
+    pub dc_stop: f64,
+    pub dc_step: f64,
+    pub ac_kind: String,
+    pub ac_points: usize,
+    pub ac_start_hz: f64,
+    pub ac_stop_hz: f64,
+}
+impl Default for SimulationAnalysisSettings {
+    fn default() -> Self {
+        Self { kind: SimulationAnalysisKind::OperatingPoint, transient_step_s: 1e-5, transient_stop_s: 1e-3,
+            dc_source: "VSUP1".into(), dc_start: 0.0, dc_stop: 5.0, dc_step: 0.1,
+            ac_kind: "dec".into(), ac_points: 10, ac_start_hz: 1.0, ac_stop_hz: 1e6 }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,6 +94,15 @@ pub struct ModelMapping {
     pub license_note: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SimulationComponentOverride {
+    pub component_id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub value_override: Option<String>,
+}
+fn default_true() -> bool { true }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VirtualSupply {
     pub id: String,
     pub positive_net: String,
@@ -70,6 +110,8 @@ pub struct VirtualSupply {
     pub voltage: f64,
     pub current_limit: Option<f64>,
     pub output_resistance: f64,
+    #[serde(default)]
+    pub ac_magnitude: Option<f64>,
     pub enabled: bool,
     pub polarity_reversed: bool,
     pub startup_delay_s: f64,
@@ -164,6 +206,8 @@ mod tests {
         assert!(config.label_bookmarks.is_empty());
         assert!(config.simulation_design.elements.is_empty());
         assert_eq!(config.simulation_timeout_ms, 30_000);
+        assert_eq!(config.simulation_analysis.kind, SimulationAnalysisKind::OperatingPoint);
+        assert!(config.simulation_component_overrides.is_empty());
     }
     #[test]
     fn default_round_trip() {

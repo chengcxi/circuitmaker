@@ -178,6 +178,11 @@ pub struct SimulationElement {
     pub kind: SimulationElementKind,
     /// SI units: ohms, farads, henries, volts, or amps.
     pub value: f64,
+    /// Optional validated SPICE literal used by imported source components (e.g. `4.7k`).
+    #[serde(default)]
+    pub spice_value: Option<String>,
+    #[serde(default)]
+    pub ac_magnitude: Option<f64>,
     pub node_a: String,
     pub node_b: String,
     pub position: Point,
@@ -189,6 +194,8 @@ pub struct SimulationElement {
     pub diode_n: f64,
     #[serde(default)]
     pub diode_rs_ohm: f64,
+    #[serde(default)]
+    pub diode_model_name: Option<String>,
 }
 fn default_diode_is() -> f64 {
     1e-14

@@ -17,6 +17,8 @@ pub enum NetlistError {
     InvalidNodeName(String),
     #[error("virtual supply {0} uses a current limit that this backend cannot model exactly")]
     UnsupportedSupplyLimit(String),
+    #[error("the circuit has no terminal tied to SPICE reference node 0; connect a ground/reference node before running")]
+    MissingReferenceGround,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpiceSupply {
@@ -26,6 +28,9 @@ pub struct SpiceSupply {
     pub voltage: f64,
     pub output_resistance_ohm: f64,
     pub current_limit_a: Option<f64>,
+    pub ac_magnitude: Option<f64>,
+    pub startup_delay_s: f64,
+    pub ramp_s: f64,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Analysis {
@@ -172,8 +177,64 @@ pub fn generate(
     out.push_str(".end\n");
     Ok(out)
 }
+fn source_exists(source: &str, design: &SimulationDesign, supplies: &[SpiceSupply]) -> bool {
+    let wanted = safe(source).to_ascii_lowercase();
+    supplies.iter().enumerate().any(|(index, _)| format!("vsup{}", index + 1) == wanted)
+        || design.elements.iter().filter(|element| matches!(element.kind, SimulationElementKind::VoltageSource | SimulationElementKind::CurrentSource))
+            .any(|element| simulation_reference(&element.reference, element.reference.chars().next().unwrap_or('V').to_ascii_uppercase()).to_ascii_lowercase() == wanted)
+}
+fn element_numeric_value(element: &SimulationElement, positive: bool) -> Result<f64, NetlistError> {
+    let parsed = match element.spice_value.as_deref() {
+        Some(value) => parse_spice_value(value),
+        None if element.value.is_finite() => Some(element.value),
+        None => None,
+    };
+    match parsed {
+        Some(value) if value.is_finite() && (!positive || value > 0.0) => Ok(value),
+        _ => Err(NetlistError::InvalidValue(element.reference.clone())),
+    }
+}
+
 fn valid_pos(x: f64) -> bool {
     x.is_finite() && x > 0.0
+}
+
+/// Parse common SPICE numeric suffixes into SI units for validation and display.
+pub fn parse_spice_value(raw: &str) -> Option<f64> {
+    let text = raw.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let mut numeric_end = None;
+    for end in (1..=text.len()).rev() {
+        if !text.is_char_boundary(end) { continue; }
+        if let Ok(value) = text[..end].parse::<f64>() {
+            numeric_end = Some((end, value));
+            break;
+        }
+    }
+    let (end, mut value) = numeric_end?;
+    let suffix = &text[end..];
+    let lower = suffix.to_ascii_lowercase();
+    let (scale, consumed) = if lower.starts_with("meg") { (1e6, 3) }
+    else if lower.starts_with('t') { (1e12, 1) }
+    else if lower.starts_with('g') { (1e9, 1) }
+    else if lower.starts_with('k') { (1e3, 1) }
+    else if lower.starts_with('m') { (1e-3, 1) }
+    else if lower.starts_with('u') { (1e-6, 1) }
+    else if suffix.starts_with('µ') { (1e-6, 'µ'.len_utf8()) }
+    else if lower.starts_with('n') { (1e-9, 1) }
+    else if lower.starts_with('p') { (1e-12, 1) }
+    else if lower.starts_with('f') { (1e-15, 1) }
+    else if suffix.is_empty() || ["ohm", "ω", "Ω", "r", "f", "h", "v", "a", "s"].contains(&lower.as_str()) || suffix == "Ω" { (1.0, 0) }
+    else { return None; };
+    let rest = &suffix[consumed..];
+    let rest_lower = rest.to_ascii_lowercase();
+    if !rest.is_empty() && !["ohm", "ω", "Ω", "f", "h", "v", "a", "s"].contains(&rest_lower.as_str()) && rest != "Ω" {
+        return None;
+    }
+    value *= scale;
+    value.is_finite().then_some(value)
 }
 fn valid_atom(s: &str) -> bool {
     !s.is_empty()
@@ -191,6 +252,13 @@ fn safe(s: &str) -> String {
 pub fn generate_simulation(
     design: &SimulationDesign,
     supplies: &[SpiceSupply],
+) -> Result<String, NetlistError> {
+    generate_simulation_analysis(design, supplies, Analysis::OperatingPoint)
+}
+pub fn generate_simulation_analysis(
+    design: &SimulationDesign,
+    supplies: &[SpiceSupply],
+    analysis: Analysis,
 ) -> Result<String, NetlistError> {
     let mut aliases = NodeAliases::default();
     let mut nodes = std::collections::BTreeSet::new();
@@ -222,6 +290,20 @@ pub fn generate_simulation(
         }
     }
 
+    let mut has_reference_connection = false;
+    for element in &design.elements {
+        has_reference_connection |= aliases.canonical(&normalize_node(&element.node_a)?) == "0";
+        has_reference_connection |= aliases.canonical(&normalize_node(&element.node_b)?) == "0";
+    }
+    for wire in &design.wires {
+        has_reference_connection |= aliases.canonical(&normalize_node(&wire.node_a)?) == "0";
+        has_reference_connection |= aliases.canonical(&normalize_node(&wire.node_b)?) == "0";
+    }
+    for supply in supplies {
+        has_reference_connection |= aliases.canonical(&normalize_node(&supply.positive_node)?) == "0";
+        has_reference_connection |= aliases.canonical(&normalize_node(&supply.negative_node)?) == "0";
+    }
+    if !has_reference_connection { return Err(NetlistError::MissingReferenceGround); }
     let mut out = String::from("* Circuit Visualizer simulation workbench\n");
     let mut references = std::collections::BTreeSet::new();
     references.insert("0".to_owned());
@@ -235,6 +317,9 @@ pub fn generate_simulation(
         if !supply.voltage.is_finite()
             || !supply.output_resistance_ohm.is_finite()
             || supply.output_resistance_ohm < 0.0
+            || supply.ac_magnitude.is_some_and(|value| !value.is_finite() || value < 0.0)
+            || !supply.startup_delay_s.is_finite() || supply.startup_delay_s < 0.0
+            || !supply.ramp_s.is_finite() || supply.ramp_s < 0.0
         {
             return Err(NetlistError::InvalidSimulationElement(supply.id.clone()));
         }
@@ -264,6 +349,15 @@ pub fn generate_simulation(
         }
         let positive = aliases.canonical(&normalize_node(&supply.positive_node)?);
         let negative = aliases.canonical(&normalize_node(&supply.negative_node)?);
+        let ac = supply.ac_magnitude.map(|value| format!(" AC {value:.12e}")).unwrap_or_default();
+        let source_value = if supply.startup_delay_s > 0.0 || supply.ramp_s > 0.0 {
+            let Analysis::Transient { stop_s, .. } = &analysis else { return Err(NetlistError::InvalidAnalysis); };
+            let stop = *stop_s;
+            let edge = supply.ramp_s.max(1e-12);
+            let width = stop + edge + 1.0;
+            let period = width + supply.startup_delay_s + edge + 1.0;
+            format!("DC {:.12e}{ac} PULSE(0 {:.12e} {:.12e} {:.12e} {:.12e} {:.12e} {:.12e})", supply.voltage, supply.voltage, supply.startup_delay_s, edge, edge, width, period)
+        } else { format!("{:.12e}{ac}", supply.voltage) };
         if supply.output_resistance_ohm > 0.0 {
             let internal = format!("_supply_internal_{}", index + 1);
             let resistance = format!("RSUP{}", index + 1);
@@ -271,11 +365,11 @@ pub fn generate_simulation(
                 return Err(NetlistError::UnsupportedComponent(format!("duplicate generated reference {resistance}")));
             }
             out.push_str(&format!(
-                "{source} {internal} {negative} {:.12e}\n{resistance} {positive} {internal} {:.12e}\n",
-                supply.voltage, supply.output_resistance_ohm
+                "{source} {internal} {negative} {source_value}\n{resistance} {positive} {internal} {:.12e}\n",
+                supply.output_resistance_ohm
             ));
         } else {
-            out.push_str(&format!("{source} {positive} {negative} {:.12e}\n", supply.voltage));
+            out.push_str(&format!("{source} {positive} {negative} {source_value}\n"));
         }
         measurement_refs.push((source, positive, negative));
     }
@@ -285,34 +379,19 @@ pub fn generate_simulation(
         let node_b = aliases.canonical(&normalize_node(&element.node_b)?);
         let (prefix, value) = match element.kind {
             SimulationElementKind::Resistor => {
-                if !valid_pos(element.value) {
-                    return Err(NetlistError::InvalidValue(element.reference.clone()));
-                }
-                ('R', Some(element.value))
+                ('R', Some(format!("{:.12e}", element_numeric_value(element, true)?)))
             }
             SimulationElementKind::Capacitor => {
-                if !valid_pos(element.value) {
-                    return Err(NetlistError::InvalidValue(element.reference.clone()));
-                }
-                ('C', Some(element.value))
+                ('C', Some(format!("{:.12e}", element_numeric_value(element, true)?)))
             }
             SimulationElementKind::Inductor => {
-                if !valid_pos(element.value) {
-                    return Err(NetlistError::InvalidValue(element.reference.clone()));
-                }
-                ('L', Some(element.value))
+                ('L', Some(format!("{:.12e}", element_numeric_value(element, true)?)))
             }
             SimulationElementKind::VoltageSource => {
-                if !element.value.is_finite() {
-                    return Err(NetlistError::InvalidValue(element.reference.clone()));
-                }
-                ('V', Some(element.value))
+                ('V', Some(format!("{:.12e}", element_numeric_value(element, false)?)))
             }
             SimulationElementKind::CurrentSource => {
-                if !element.value.is_finite() {
-                    return Err(NetlistError::InvalidValue(element.reference.clone()));
-                }
-                ('I', Some(element.value))
+                ('I', Some(format!("{:.12e}", element_numeric_value(element, false)?)))
             }
             SimulationElementKind::Diode => {
                 if !valid_pos(element.diode_is_a)
@@ -332,12 +411,18 @@ pub fn generate_simulation(
             )));
         }
         if let Some(value) = value {
-            out.push_str(&format!(
-                "{reference} {node_a} {node_b} {:.12e}\n",
-                value
-            ));
+            let ac = match element.ac_magnitude {
+                Some(magnitude) if matches!(element.kind, SimulationElementKind::VoltageSource | SimulationElementKind::CurrentSource) && magnitude.is_finite() && magnitude >= 0.0 => format!(" AC {magnitude:.12e}"),
+                Some(_) => return Err(NetlistError::InvalidValue(element.reference.clone())),
+                None => String::new(),
+            };
+            out.push_str(&format!("{reference} {node_a} {node_b} {value}{ac}\n"));
         } else {
-            let model = format!("DM_{}", safe(&reference));
+            let model_base = element.diode_model_name.as_deref().map(safe).filter(|name| !name.is_empty());
+            let model = match model_base {
+                Some(base) => format!("DM_{base}_{}", safe(&reference)),
+                None => format!("DM_{}", safe(&reference)),
+            };
             diode_models.push(format!(
                 ".model {model} D(Is={:.12e} N={:.8} Rs={:.12e})\n",
                 element.diode_is_a, element.diode_n, element.diode_rs_ohm
@@ -349,18 +434,51 @@ pub fn generate_simulation(
     for model in diode_models {
         out.push_str(&model);
     }
-    out.push_str(".control\nop\n");
+    let is_ac = matches!(&analysis, Analysis::Ac { .. });
+    if is_ac
+        && !supplies.iter().any(|supply| supply.ac_magnitude.is_some_and(|value| value > 0.0))
+        && !design.elements.iter().any(|element| element.ac_magnitude.is_some_and(|value| value > 0.0))
+    {
+        return Err(NetlistError::InvalidAnalysis);
+    }
+    let (analysis_command, is_operating_point) = match analysis {
+        Analysis::OperatingPoint => ("op".to_owned(), true),
+        Analysis::Transient { step_s, stop_s } if valid_pos(step_s) && valid_pos(stop_s) && step_s <= stop_s =>
+            (format!("tran {step_s:.12e} {stop_s:.12e}"), false),
+        Analysis::DcSweep { source, start, stop, step }
+            if valid_atom(&source) && start.is_finite() && stop.is_finite() && start < stop && valid_pos(step) && step <= stop - start && source_exists(&source, design, supplies) =>
+            (format!("dc {} {start:.12e} {stop:.12e} {step:.12e}", safe(&source)), false),
+        Analysis::Ac { points, kind, start_hz, stop_hz }
+            if points > 0 && ["dec", "oct", "lin"].contains(&kind.as_str()) && valid_pos(start_hz) && stop_hz.is_finite() && stop_hz > start_hz =>
+            (format!("ac {kind} {points} {start_hz:.12e} {stop_hz:.12e}"), false),
+        _ => return Err(NetlistError::InvalidAnalysis),
+    };
+    out.push_str(".control\nsave all\n");
+    out.push_str(&analysis_command);
+    out.push('\n');
+    let mut vectors = Vec::new();
     for node in aliases.all_canonical_nodes() {
         if node != "0" {
             let variable = format!("vn_{}", safe(&node.to_lowercase()));
-            out.push_str(&format!("let {variable} = v({node})\nprint {variable}\n"));
+            let expression = if is_ac { format!("mag(v({node}))") } else { format!("v({node})") };
+            out.push_str(&format!("let {variable} = {expression}\n"));
+            vectors.push(variable);
         }
     }
     for (reference, node_a, node_b) in measurement_refs {
         let voltage = format!("vp_{}", safe(&reference.to_lowercase()));
         let current = format!("ip_{}", safe(&reference.to_lowercase()));
-        out.push_str(&format!("let {voltage} = v({node_a},{node_b})\nprint {voltage}\n"));
-        out.push_str(&format!("let {current} = @{}[i]\nprint {current}\n", reference.to_lowercase()));
+        let voltage_expr = if is_ac { format!("mag(v({node_a},{node_b}))") } else { format!("v({node_a},{node_b})") };
+        let current_expr = if is_ac { format!("mag(@{}[i])", reference.to_lowercase()) } else { format!("@{}[i]", reference.to_lowercase()) };
+        out.push_str(&format!("let {voltage} = {voltage_expr}\nlet {current} = {current_expr}\n"));
+        vectors.push(voltage);
+        vectors.push(current);
+    }
+    if is_operating_point {
+        for vector in vectors { out.push_str(&format!("print {vector}\n")); }
+    } else if !vectors.is_empty() {
+        out.push_str("set wr_singlescale\nset wr_vecnames\n");
+        out.push_str(&format!("wrdata __CIRCUITVIZ_RESULTS_FILE__ {}\n", vectors.join(" ")));
     }
     out.push_str(".endc\n.end\n");
     Ok(out)
@@ -434,9 +552,9 @@ mod tests {
         let design = SimulationDesign {
             elements: vec![SimulationElement {
                 id: "r1".into(), reference: "R1".into(), kind: SimulationElementKind::Resistor,
-                value: 1000.0, node_a: "supply".into(), node_b: "0".into(),
+                value: 1000.0, spice_value: None, ac_magnitude: None, node_a: "supply".into(), node_b: "0".into(),
                 position: Point::new(0.0, 0.0), rotation_deg: 0.0,
-                diode_is_a: 1e-14, diode_n: 1.0, diode_rs_ohm: 0.0,
+                diode_is_a: 1e-14, diode_n: 1.0, diode_rs_ohm: 0.0, diode_model_name: None,
             }],
             wires: vec![SimulationWire {
                 id: "wire1".into(), node_a: "vout".into(), node_b: "supply".into(),
@@ -445,7 +563,7 @@ mod tests {
         };
         let deck = generate_simulation(&design, &[SpiceSupply {
             id: "bench".into(), positive_node: "vout".into(), negative_node: "0".into(),
-            voltage: 5.0, output_resistance_ohm: 0.0, current_limit_a: None,
+            voltage: 5.0, output_resistance_ohm: 0.0, current_limit_a: None, ac_magnitude: None, startup_delay_s: 0.0, ramp_s: 0.0,
         }]).unwrap();
         assert!(deck.contains("VSUP1 supply 0 5.000000000000e0"));
         assert!(deck.contains("R1 supply 0 1.000000000000e3"));
@@ -454,10 +572,53 @@ mod tests {
     }
 
     #[test]
+    fn generates_validated_transient_and_ac_analysis_commands() {
+        let design = SimulationDesign { elements: vec![SimulationElement {
+            id: "c1".into(), reference: "C1".into(), kind: SimulationElementKind::Capacitor,
+            value: 1e-6, spice_value: None, ac_magnitude: None, node_a: "out".into(), node_b: "0".into(),
+            position: Point::default(), rotation_deg: 0.0, diode_is_a: 1e-14, diode_n: 1.0,
+            diode_rs_ohm: 0.0, diode_model_name: None,
+        }], wires: vec![] };
+        let supply = SpiceSupply { id: "s1".into(), positive_node: "out".into(), negative_node: "0".into(),
+            voltage: 5.0, output_resistance_ohm: 0.0, current_limit_a: None, ac_magnitude: Some(1.0), startup_delay_s: 0.0, ramp_s: 0.0 };
+        let tran = generate_simulation_analysis(&design, std::slice::from_ref(&supply), Analysis::Transient { step_s: 1e-5, stop_s: 1e-3 }).unwrap();
+        assert!(tran.contains("tran 1.000000000000e-5 1.000000000000e-3"));
+        assert!(tran.contains("wrdata __CIRCUITVIZ_RESULTS_FILE__"));
+        let ac = generate_simulation_analysis(&design, &[supply], Analysis::Ac { points: 10, kind: "dec".into(), start_hz: 1.0, stop_hz: 1e6 }).unwrap();
+        assert!(ac.contains("ac dec 10"));
+        assert!(ac.contains("AC 1.000000000000e0"));
+    }
+
+    #[test]
+    fn dc_sweep_requires_a_real_source_and_ground_reference() {
+        let design = SimulationDesign { elements: vec![SimulationElement {
+            id: "v1".into(), reference: "V1".into(), kind: SimulationElementKind::VoltageSource,
+            value: 1.0, spice_value: None, ac_magnitude: None, node_a: "in".into(), node_b: "0".into(),
+            position: Point::default(), rotation_deg: 0.0, diode_is_a: 1e-14, diode_n: 1.0,
+            diode_rs_ohm: 0.0, diode_model_name: None,
+        }], wires: vec![] };
+        let deck = generate_simulation_analysis(&design, &[], Analysis::DcSweep { source: "V1".into(), start: 0.0, stop: 5.0, step: 0.1 }).unwrap();
+        assert!(deck.contains("dc V1"));
+        let missing_source = generate_simulation_analysis(&design, &[], Analysis::DcSweep { source: "V9".into(), start: 0.0, stop: 5.0, step: 0.1 });
+        assert!(matches!(missing_source, Err(NetlistError::InvalidAnalysis)));
+        let floating = SimulationDesign { elements: vec![SimulationElement { node_a: "a".into(), node_b: "b".into(), ..design.elements[0].clone() }], wires: vec![] };
+        assert!(matches!(generate_simulation(&floating, &[]), Err(NetlistError::MissingReferenceGround)));
+    }
+
+    #[test]
+    fn parses_common_spice_suffixes_to_si_units() {
+        assert_eq!(parse_spice_value("10k"), Some(10_000.0));
+        assert!((parse_spice_value("0.1uF").unwrap() - 1e-7).abs() < 1e-20);
+        assert_eq!(parse_spice_value("1MegOhm"), Some(1e6));
+        assert!((parse_spice_value("2.2µF").unwrap() - 2.2e-6).abs() < 1e-19);
+        assert_eq!(parse_spice_value("bad value"), None);
+    }
+
+    #[test]
     fn rejects_unmodeled_supply_limits_instead_of_ignoring_them() {
         let err = generate_simulation(&SimulationDesign::default(), &[SpiceSupply {
             id: "limited".into(), positive_node: "vcc".into(), negative_node: "0".into(),
-            voltage: 5.0, output_resistance_ohm: 0.0, current_limit_a: Some(0.5),
+            voltage: 5.0, output_resistance_ohm: 0.0, current_limit_a: Some(0.5), ac_magnitude: None, startup_delay_s: 0.0, ramp_s: 0.0,
         }]).unwrap_err();
         assert!(matches!(err, NetlistError::UnsupportedSupplyLimit(_)));
     }

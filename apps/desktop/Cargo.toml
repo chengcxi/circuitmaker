@@ -8,6 +8,7 @@ license.workspace = true
 rfd = "0.15"
 schematic-model = { path = "../../crates/schematic-model" }
 diagnostics = { path = "../../crates/diagnostics" }
+connectivity = { path = "../../crates/connectivity" }
 import-kicad = { path = "../../crates/import-kicad" }
 import-altium = { path = "../../crates/import-altium" }
 schematic-renderer = { path = "../../crates/schematic-renderer" }

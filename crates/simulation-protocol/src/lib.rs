@@ -13,6 +13,11 @@ pub enum WorkerRequest {
     },
     Ping,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SimulationSample {
+    pub x: f64,
+    pub series: std::collections::BTreeMap<String, f64>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkerResponse {
@@ -29,6 +34,8 @@ pub enum WorkerResponse {
         raw_log: String,
         #[serde(default)]
         measurements: std::collections::BTreeMap<String, f64>,
+        #[serde(default)]
+        samples: Vec<SimulationSample>,
     },
     Failed {
         request_id: Option<String>,

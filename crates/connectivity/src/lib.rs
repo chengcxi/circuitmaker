@@ -18,6 +18,8 @@ pub struct Net {
 pub struct Connectivity {
     pub nets: Vec<Net>,
     pub segment_net: HashMap<ObjectId, String>,
+    /// Imported component terminal `(component id, pin number)` to canonical net id.
+    pub terminal_net: BTreeMap<(ObjectId, String), String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Key(i64, i64);
@@ -78,6 +80,8 @@ pub fn build(sheet: &Sheet, tolerance: f64) -> Result<Connectivity, Connectivity
     }
     let mut join_points: Vec<Point> = sheet.junctions.iter().map(|j| j.position).collect();
     join_points.extend(sheet.labels.iter().map(|l| l.position));
+    // A pin's imported `position` is the electrical connection point; pin ends are graphic stubs.
+    join_points.extend(sheet.components.iter().flat_map(|component| component.pins.iter().map(|pin| pin.position)));
     for p in &join_points {
         get(*p, &mut keys, &mut points, &mut dsu);
     }
@@ -112,7 +116,7 @@ pub fn build(sheet: &Sheet, tolerance: f64) -> Result<Connectivity, Connectivity
         groups
             .entry(root)
             .or_insert_with(|| Net {
-                id: format!("net-{}", root),
+                id: format!("net_{}", root),
                 nodes: vec![],
                 segments: vec![],
                 labels: BTreeSet::new(),
@@ -140,7 +144,28 @@ pub fn build(sheet: &Sheet, tolerance: f64) -> Result<Connectivity, Connectivity
             segment_net.insert(s.clone(), n.id.clone());
         }
     }
-    Ok(Connectivity { nets, segment_net })
+    let mut terminal_net = BTreeMap::new();
+    for component in &sheet.components {
+        for pin in &component.pins {
+            let explicitly_unconnected = sheet.no_connects.iter().any(|marker| {
+                (marker.position.x - pin.position.x).hypot(marker.position.y - pin.position.y)
+                    <= tolerance
+            });
+            if explicitly_unconnected {
+                continue;
+            }
+            let root = dsu.find(keys[&key(pin.position, tolerance)]);
+            terminal_net.insert(
+                (component.id.clone(), pin.number.clone()),
+                format!("net_{root}"),
+            );
+        }
+    }
+    Ok(Connectivity {
+        nets,
+        segment_net,
+        terminal_net,
+    })
 }
 fn on_segment(p: Point, a: Point, b: Point, t: f64) -> bool {
     let dx = b.x - a.x;
@@ -241,6 +266,26 @@ mod tests {
         }
         assert_eq!(build(&s, 0.01).unwrap().nets.len(), 1);
     }
+    #[test]
+    fn maps_imported_component_pins_to_intersecting_wire_nets() {
+        let mut sheet = sample(vec![wire("w1", Point::new(0.0, 0.0), Point::new(2.0, 0.0))], vec![], vec![]);
+        let provenance = Provenance::new(SourceFormat::Native, "", "R1", &[]);
+        sheet.components.push(Component {
+            id: "R1-id".into(), reference: "R1".into(), value: "1k".into(),
+            library_id: None, position: Point::new(1.0, 1.0), rotation_deg: 0.0,
+            unit: None, convert: None, properties: BTreeMap::new(), property_positions: BTreeMap::new(),
+            hidden_properties: vec![], graphics: vec![],
+            pins: vec![Pin {
+                id: "p1".into(), number: "1".into(), name: "A".into(), electrical_type: None,
+                position: Point::new(1.0, 0.0), end: Point::new(1.0, 0.5),
+                name_visible: true, number_visible: true, provenance: provenance.clone(),
+            }], provenance,
+        });
+        let built = build(&sheet, 0.01).unwrap();
+        let terminal_key = ("R1-id".to_owned(), "1".to_owned());
+        assert_eq!(built.terminal_net[&terminal_key], built.segment_net["w1"]);
+    }
+
     #[test]
     fn loop_current_is_never_guessed() {
         assert_eq!(
