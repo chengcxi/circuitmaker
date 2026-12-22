@@ -1,0 +1,11 @@
+[package]
+name = "project-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+schematic-model = { path = "../schematic-model" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
