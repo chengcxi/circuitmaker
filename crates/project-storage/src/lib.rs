@@ -1,4 +1,5 @@
 //! Versioned application sidecar. The source schematic is never written by these APIs.
+use schematic_model::SimulationDesign;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -7,6 +8,9 @@ use std::{
 };
 use thiserror::Error;
 pub const SCHEMA_VERSION: u32 = 1;
+fn default_simulation_timeout_ms() -> u64 {
+    30_000
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProjectConfig {
     pub schema_version: u32,
@@ -19,6 +23,10 @@ pub struct ProjectConfig {
     pub diagnostic_overrides: BTreeMap<String, bool>,
     #[serde(default)]
     pub label_bookmarks: Vec<LabelBookmark>,
+    #[serde(default)]
+    pub simulation_design: SimulationDesign,
+    #[serde(default = "default_simulation_timeout_ms")]
+    pub simulation_timeout_ms: u64,
     pub ui: UiState,
 }
 impl Default for ProjectConfig {
@@ -33,6 +41,8 @@ impl Default for ProjectConfig {
             component_limits: vec![],
             diagnostic_overrides: BTreeMap::new(),
             label_bookmarks: vec![],
+            simulation_design: SimulationDesign::default(),
+            simulation_timeout_ms: default_simulation_timeout_ms(),
             ui: UiState::default(),
         }
     }
@@ -152,6 +162,8 @@ mod tests {
         }"#;
         let config: ProjectConfig = serde_json::from_str(legacy).unwrap();
         assert!(config.label_bookmarks.is_empty());
+        assert!(config.simulation_design.elements.is_empty());
+        assert_eq!(config.simulation_timeout_ms, 30_000);
     }
     #[test]
     fn default_round_trip() {

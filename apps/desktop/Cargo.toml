@@ -11,6 +11,8 @@ diagnostics = { path = "../../crates/diagnostics" }
 import-kicad = { path = "../../crates/import-kicad" }
 import-altium = { path = "../../crates/import-altium" }
 schematic-renderer = { path = "../../crates/schematic-renderer" }
+spice-netlist = { path = "../../crates/spice-netlist" }
+simulation-protocol = { path = "../../crates/simulation-protocol" }
 project-storage = { path = "../../crates/project-storage" }
 serde_json.workspace = true
 

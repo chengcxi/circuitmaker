@@ -27,6 +27,8 @@ pub enum WorkerResponse {
     Completed {
         request_id: String,
         raw_log: String,
+        #[serde(default)]
+        measurements: std::collections::BTreeMap<String, f64>,
     },
     Failed {
         request_id: Option<String>,

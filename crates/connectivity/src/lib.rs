@@ -233,6 +233,8 @@ mod tests {
                 id: format!("l{x}"),
                 name: "VCC".into(),
                 position: Point::new(x, 0.0),
+                rotation_deg: 0.0,
+                shape: None,
                 kind: LabelKind::Global,
                 provenance: Provenance::new(SourceFormat::Native, "", "l", &[]),
             });
