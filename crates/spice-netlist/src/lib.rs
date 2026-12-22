@@ -239,11 +239,11 @@ pub fn parse_spice_value(raw: &str) -> Option<f64> {
 fn valid_atom(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
-            .all(|c| (c.is_ascii_alphanumeric() || "_.$+-*/{}()".contains(c)))
+            .all(|c| c.is_ascii_alphanumeric() || "_.$+-*/{}()".contains(c))
 }
 fn safe(s: &str) -> String {
     s.chars()
-        .filter(|c| (c.is_ascii_alphanumeric() || *c == '_' || *c == '$'))
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
         .collect()
 }
 

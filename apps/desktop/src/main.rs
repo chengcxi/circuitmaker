@@ -754,8 +754,8 @@ impl eframe::App for CircuitApp {
             if let Some(sheet)=self.active_sheet().cloned(){
                 if let Some(position)=self.focus_position.take(){let screen=schematic_renderer::screen_position(rect,&sheet,self.zoom,self.pan,position);self.pan+=rect.center()-screen;}
                 schematic_renderer::draw(ui.painter(),rect,&sheet,self.zoom,self.pan);
-                if let Some(label)=sheet.labels.iter().find(|label|self.selected_label.as_deref()==Some(label.id.as_str())){let position=schematic_renderer::screen_position(rect,&sheet,self.zoom,self.pan,label.position);ui.painter().circle_stroke(position,8.0,egui::Stroke::new(1.5,egui::Color32::from_rgb(255,196,102)));}
-                if let Some(component)=sheet.components.iter().find(|c|self.selected_component.as_deref()==Some(c.id.as_str())){let bounds=schematic_renderer::component_screen_bounds(rect,&sheet,component,self.zoom,self.pan);ui.painter().rect_stroke(bounds.expand(4.0),2.0,egui::Stroke::new(1.5,egui::Color32::from_rgb(255,196,102)),egui::StrokeKind::Inside);}
+                if let Some(label)=sheet.labels.iter().find(|label|self.selected_label.as_deref()==Some(label.id.as_str())){let position=schematic_renderer::screen_position(rect,&sheet,self.zoom,self.pan,label.position);ui.painter().circle_stroke(position,8.0,egui::Stroke::new(1.5_f32,egui::Color32::from_rgb(255,196,102)));}
+                if let Some(component)=sheet.components.iter().find(|c|self.selected_component.as_deref()==Some(c.id.as_str())){let bounds=schematic_renderer::component_screen_bounds(rect,&sheet,component,self.zoom,self.pan);ui.painter().rect_stroke(bounds.expand(4.0),2.0,egui::Stroke::new(1.5_f32,egui::Color32::from_rgb(255,196,102)),egui::StrokeKind::Inside);}
                 if self.mode==AppMode::Simulation {self.draw_simulation_overlay(ui,rect,&sheet);}
                 if response.dragged(){self.pan+=response.drag_delta();}
                 if response.hovered(){let scroll=ui.input(|i|i.raw_scroll_delta.y);if scroll!=0.0{self.zoom=(self.zoom*(1.0+scroll*0.001)).clamp(0.4,40.0);}if response.clicked(){if let Some(pos)=response.interact_pointer_pos(){if self.mode==AppMode::Simulation {self.selected_element=hit_sim_element(&self.config.simulation_design.elements,pos,rect,&sheet,self.zoom,self.pan);}if let Some(label_id)=hit_label(&sheet,pos,rect,self.zoom,self.pan){self.selected_label=Some(label_id);self.selected_component=None;}else{self.selected_label=None;self.selected_component=hit_component(&sheet,pos,rect,self.zoom,self.pan);}}}}
@@ -778,8 +778,8 @@ impl CircuitApp {
         for wire in &self.config.simulation_design.wires {
             let a=simulation_screen_position(rect,sheet,self.zoom,self.pan,wire.start);
             let b=simulation_screen_position(rect,sheet,self.zoom,self.pan,wire.end);
-            painter.line_segment([a,b],egui::Stroke::new(2.2,egui::Color32::from_rgb(70,205,200)));
-            painter.text((a+b)*0.5,egui::Align2::CENTER_CENTER,format!("{}—{}",wire.node_a,wire.node_b),egui::FontId::proportional(10.0),egui::Color32::LIGHT_BLUE);
+            painter.line_segment([a,b],egui::Stroke::new(2.2_f32,egui::Color32::from_rgb(70,205,200)));
+            painter.text(egui::pos2((a.x+b.x)*0.5,(a.y+b.y)*0.5),egui::Align2::CENTER_CENTER,format!("{}—{}",wire.node_a,wire.node_b),egui::FontId::proportional(10.0),egui::Color32::LIGHT_BLUE);
         }
         for component in &sheet.components {
             let reference = safe_result_reference(&component.reference);
@@ -797,7 +797,7 @@ impl CircuitApp {
             let color=if self.selected_element.as_deref()==Some(element.id.as_str()){egui::Color32::YELLOW}else{egui::Color32::from_rgb(80,170,255)};
             let size=egui::vec2(76.0,42.0);
             painter.rect_filled(egui::Rect::from_center_size(pos,size),4.0,egui::Color32::from_black_alpha(225));
-            painter.rect_stroke(egui::Rect::from_center_size(pos,size),4.0,egui::Stroke::new(2.0,color),egui::StrokeKind::Inside);
+            painter.rect_stroke(egui::Rect::from_center_size(pos,size),4.0,egui::Stroke::new(2.0_f32,color),egui::StrokeKind::Inside);
             painter.text(pos-egui::vec2(0.0,7.0),egui::Align2::CENTER_CENTER,format!("{} · {}",element.reference,match element.kind{SimulationElementKind::Resistor=>"R",SimulationElementKind::Capacitor=>"C",SimulationElementKind::Inductor=>"L",SimulationElementKind::Diode=>"D",SimulationElementKind::VoltageSource=>"V",SimulationElementKind::CurrentSource=>"I"}),egui::FontId::proportional(12.0),color);
             let value=if element.kind==SimulationElementKind::Diode{format!("{}→{}",element.node_a,element.node_b)}else{format!("{} · {}",engineering(element.value),element.node_a)};
             painter.text(pos+egui::vec2(0.0,9.0),egui::Align2::CENTER_CENTER,value,egui::FontId::proportional(10.0),egui::Color32::WHITE);
@@ -824,8 +824,8 @@ fn draw_sample_plot(ui:&mut egui::Ui,samples:&[simulation_protocol::SimulationSa
     let painter=ui.painter_at(rect);
     painter.rect_filled(rect,3.0,egui::Color32::from_rgb(22,27,35));
     let plot=rect.shrink2(egui::vec2(34.0,26.0));
-    painter.line_segment([plot.left_bottom(),plot.left_top()],egui::Stroke::new(1.0,egui::Color32::GRAY));
-    painter.line_segment([plot.left_bottom(),plot.right_bottom()],egui::Stroke::new(1.0,egui::Color32::GRAY));
+    painter.line_segment([plot.left_bottom(),plot.left_top()],egui::Stroke::new(1.0_f32,egui::Color32::GRAY));
+    painter.line_segment([plot.left_bottom(),plot.right_bottom()],egui::Stroke::new(1.0_f32,egui::Color32::GRAY));
     painter.text(rect.left_top()+egui::vec2(6.0,5.0),egui::Align2::LEFT_TOP,format!("{analysis} · each trace normalized"),egui::FontId::proportional(10.0),egui::Color32::LIGHT_GRAY);
     let Some(first)=samples.first() else{return};
     let Some(last)=samples.last() else{return};
@@ -839,7 +839,7 @@ fn draw_sample_plot(ui:&mut egui::Ui,samples:&[simulation_protocol::SimulationSa
         let mut y_max=values.iter().map(|(_,v)|*v).fold(f64::NEG_INFINITY,f64::max);
         if (y_max-y_min).abs()<f64::EPSILON{y_min-=0.5;y_max+=0.5;}
         let point=|x:f64,y:f64|egui::pos2(plot.left()+((x-x_min)/(x_max-x_min))as f32*plot.width(),plot.bottom()-((y-y_min)/(y_max-y_min))as f32*plot.height());
-        for pair in values.windows(2){painter.line_segment([point(pair[0].0,pair[0].1),point(pair[1].0,pair[1].1)],egui::Stroke::new(1.4,palette[index%palette.len()]));}
+        for pair in values.windows(2){painter.line_segment([point(pair[0].0,pair[0].1),point(pair[1].0,pair[1].1)],egui::Stroke::new(1.4_f32,palette[index%palette.len()]));}
         painter.text(rect.left_top()+egui::vec2(7.0+((index%3)as f32)*110.0,18.0+((index/3)as f32)*11.0),egui::Align2::LEFT_TOP,name,egui::FontId::proportional(9.0),palette[index%palette.len()]);
     }
     painter.text(plot.left_bottom()+egui::vec2(0.0,4.0),egui::Align2::LEFT_TOP,format!("{x_min:.3e}"),egui::FontId::proportional(8.0),egui::Color32::GRAY);
